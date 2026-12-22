@@ -1,0 +1,2025 @@
+/* Audiolivros — interface do site (biblioteca, busca, vozes, ajustes,
+   importar, detalhe e player). Dados/importação/narração vêm de
+   window.Audiolivros (data.js, importer.js, player.js). */
+(function () {
+  "use strict";
+  var A = window.Audiolivros || {};
+  var DB = A.DB, Settings = A.Settings, Importer = A.Importer,
+      Metadata = A.Metadata, Text = A.Text, Player = A.Player, Voices = A.Voices;
+
+  /* ---------------- utilidades ---------------- */
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function icone(nome, cls) {
+    return '<span class="msr ' + (cls || "") + '" aria-hidden="true">' + nome + "</span>";
+  }
+  function fold(s) {
+    if (Text && Text.foldKey) return Text.foldKey(s || "");
+    return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  }
+  function toast(msg) {
+    var t = document.createElement("div");
+    t.className = "toast"; t.textContent = msg;
+    $("#toasts").appendChild(t);
+    setTimeout(function () { t.remove(); }, 4200);
+  }
+  function fmtDuracao(min) {
+    if (!isFinite(min) || min <= 0) return "";
+    min = Math.round(min);
+    if (min < 60) return min + " min";
+    var h = Math.floor(min / 60), m = min % 60;
+    return h + "h" + (m ? " " + String(m).padStart(2, "0") + "min" : "");
+  }
+  function saudacao() {
+    var h = new Date().getHours();
+    return h < 6 ? "Boa madrugada" : h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite";
+  }
+
+  /* ---------------- estado ---------------- */
+  var settings = {};
+  var livros = [];
+  var vista = "biblioteca";           // biblioteca|busca|vozes|ajustes|detalhe|importar
+  var livroAtualId = null;
+  var playerAberto = false;
+  var capitulosPlayer = null;         // capítulos do livro tocando (acompanhar leitura)
+  var capitulosDetalhe = null;
+  var limitePrateleira = {};          // paginação leve por prateleira
+  var busca = { texto: "", status: "todos", colecao: "todas", formato: "todos" };
+  var importacao = null;              // {parsed, candidatos, escolhido}
+  var vozesCache = null;
+
+  function paginaTamanho() {
+    var w = window.innerWidth;
+    return w <= 760 ? 6 : w <= 1100 ? 10 : 14;   // celular menos, tablet/desktop mais
+  }
+
+  /* ---------------- ajustes ---------------- */
+  function carregarSettings() {
+    var padrao = (A.DEFAULT_SETTINGS) || {};
+    var salvos = {};
+    try { salvos = (Settings && Settings.load()) || {}; } catch (e) { salvos = {}; }
+    settings = Object.assign({}, padrao, salvos);
+    settings.conta = Object.assign({}, padrao.conta || {}, salvos.conta || {});
+    // padrões seguros caso a outra frente use outros nomes de valor
+    if (settings.tema == null) settings.tema = "sistema";
+    if (settings.corDaCapa == null) settings.corDaCapa = true;
+    if (settings.capaTelaCheia == null) settings.capaTelaCheia = true;
+    if (settings.desfoque == null) settings.desfoque = 0.55;
+    if (settings.passoVoltar == null) settings.passoVoltar = 15;
+    if (settings.passoAvancar == null) settings.passoAvancar = 15;
+    if (settings.velocidadePadrao == null) settings.velocidadePadrao = 1;
+    if (settings.destaqueFrase == null) settings.destaqueFrase = true;
+    if (settings.mostrarProgresso == null) settings.mostrarProgresso = true;
+    if (settings.mostrarRestante == null) settings.mostrarRestante = true;
+    if (settings.animacoes == null) settings.animacoes = true;
+    if (settings.vozOnlinePermitida == null) settings.vozOnlinePermitida = false;
+  }
+  function salvarSettings() {
+    try { if (Settings) Settings.save(settings); } catch (e) { /* localStorage cheio/indisponível */ }
+  }
+  function temaEfetivo() {
+    var t = String(settings.tema || "sistema").toLowerCase();
+    if (t === "escuro" || t === "dark") return "escuro";
+    if (t === "claro" || t === "light") return "claro";
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "escuro" : "claro";
+  }
+  function aplicarSettings() {
+    var h = document.documentElement;
+    h.dataset.tema = temaEfetivo();
+    var tc = settings.tamanhoCards;
+    h.dataset.cards = tc === 0 || tc === "pequeno" ? "pequeno"
+      : tc === 2 || tc === "grande" ? "grande" : "medio";
+    h.dataset.alvosGrandes = settings.alvosGrandes ? "1" : "0";
+    h.dataset.altoContraste = settings.altoContraste ? "1" : "0";
+    h.dataset.reduzirAnimacoes = settings.reduzirAnimacoes ? "1" : "0";
+    h.dataset.animacoes = settings.animacoes === false ? "0" : "1";
+    h.classList.toggle("sem-animacoes", settings.animacoes === false);
+    h.dataset.modoCarro = settings.modoCarro ? "1" : "0";
+    h.dataset.destaqueFrase = settings.destaqueFrase === false ? "0" : "1";
+    h.dataset.sepia = settings.sepia ? "1" : "0";
+    var fl = String(settings.fonteLeitura || "").toLowerCase();
+    h.dataset.fonteLeitura = (fl.indexOf("sans") >= 0 || fl.indexOf("roboto") >= 0) ? "sans" : "serif";
+    var escala = Number(settings.fonte);
+    if (!isFinite(escala) || escala <= 0) escala = 1;
+    h.style.setProperty("--escala-fonte", escala);
+    var tamLeitura = Number(settings.fonteLeitura);
+    h.style.setProperty("--escala-leitura",
+      isFinite(tamLeitura) && tamLeitura > 4 ? tamLeitura / 17 : escala);
+    var desfoque = Number(settings.desfoque);
+    if (!isFinite(desfoque)) desfoque = 0.55;
+    var px = (desfoque > 1 ? desfoque / 100 : desfoque) * 64; // 0–1 (aceita 0–100)
+    h.style.setProperty("--desfoque", Math.round(px) + "px");
+    if (!settings.corDaCapa) limparCorCapa();
+    else if (Player && Player.state && Player.state.tocando)
+      aplicarCorCapa(Player.state.capaUrl || capaUrl(livroTocando()));
+  }
+  function definirSetting(chave, valor) {
+    settings[chave] = valor;
+    if (chave === "vozOnlinePermitida") vozesCache = null; // lista muda
+    salvarSettings();
+    aplicarSettings();
+  }
+
+  /* "Metadados só no Wi-Fi" honesto: usa navigator.connection quando o
+     navegador informa o tipo (celular bloqueia). Quando não informa
+     (comum no desktop), não dá para distinguir Wi-Fi de celular —
+     effectiveType mede velocidade, não o tipo — então a busca pode
+     acontecer e o texto do ajuste declara essa limitação. */
+  function podeBuscarMetadados() {
+    if (!navigator.onLine) return false;
+    if (!settings.metadadosSoWifi) return true;
+    var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (conn && conn.saveData) return false;
+    var tipo = conn && conn.type ? String(conn.type).toLowerCase() : "";
+    if (tipo === "cellular" || tipo === "bluetooth" || tipo === "wimax" || tipo === "none") return false;
+    return true; // wifi/ethernet, ou navegador que não informa o tipo
+  }
+
+  /* -------- cor da capa no site todo (só enquanto toca) --------
+     Contraste WCAG calculado de verdade: a cor primária derivada da
+     capa precisa de >= 4,5:1 contra o fundo/superfície do tema E o
+     texto sobre ela (preto ou branco, o melhor) também >= 4,5:1 —
+     inclusive capa amarela/verde/ciano/clara/escura. A busca varre a
+     luminosidade e escolhe a mais perto da preferida que passa. */
+  /* contraste:inicio (funções puras, testáveis) */
+  function hslParaRgb(h, s, l) {
+    h = ((h % 360) + 360) % 360 / 360; s /= 100; l /= 100;
+    if (s === 0) { var v = Math.round(l * 255); return [v, v, v]; }
+    var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    var p = 2 * l - q;
+    function canal(t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+    return [Math.round(canal(h + 1 / 3) * 255),
+            Math.round(canal(h) * 255),
+            Math.round(canal(h - 1 / 3) * 255)];
+  }
+  function luminancia(rgb) {
+    function f(c) {
+      c /= 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2]);
+  }
+  function razaoContraste(rgbA, rgbB) {
+    var la = luminancia(rgbA), lb = luminancia(rgbB);
+    var maior = Math.max(la, lb), menor = Math.min(la, lb);
+    return (maior + 0.05) / (menor + 0.05);
+  }
+  /* Margem acima do mínimo WCAG (4,5:1): o arredondamento do hsl()
+     no navegador nunca derruba o resultado para baixo do mínimo. */
+  var CONTRASTE_MINIMO = 4.6;
+  /* Escolhe luminosidade p/ (h,s) que passa em tudo: cor contra cada
+     fundo dado e texto preto/branco sobre a cor, tudo >= 4,6:1.
+     Devolve {l, textoPreto, rgb} ou null se impossível. */
+  function ajustarCorContraste(h, s, fundos, lPreferida) {
+    var melhor = null;
+    for (var l = 2; l <= 98; l += 1) {
+      var rgb = hslParaRgb(h, s, l);
+      var ok = true;
+      for (var i = 0; i < fundos.length; i++) {
+        if (razaoContraste(rgb, fundos[i]) < CONTRASTE_MINIMO) { ok = false; break; }
+      }
+      if (!ok) continue;
+      var comPreto = razaoContraste([0, 0, 0], rgb);
+      var comBranco = razaoContraste([255, 255, 255], rgb);
+      if (Math.max(comPreto, comBranco) < CONTRASTE_MINIMO) continue;
+      var distancia = Math.abs(l - lPreferida);
+      if (!melhor || distancia < melhor.distancia) {
+        melhor = { l: l, rgb: rgb, textoPreto: comPreto >= comBranco, distancia: distancia };
+      }
+    }
+    return melhor;
+  }
+  /* Container (fundo + texto) com contraste garantido em QUALQUER
+     matiz/saturação, nos dois temas. O fundo NÃO é fixo: com fundo
+     fixo em 30% no tema escuro, amarelo/verde claro (h≈60) tem
+     luminância média e nenhum texto tingido chega a 4,5:1 sobre ele
+     (o ajuste devolvia null e o texto caía no padrão do tema, com
+     2,1–3,8:1). Aqui a luminosidade do fundo anda para longe do
+     meio (escurece no escuro, clareia no claro) até o texto do
+     container — e também o texto comum do tema, que aparece sobre o
+     container em card selecionado/zona de soltar — passar de 4,6:1.
+     Devolve {lFundo, satFundo, lTexto, satTexto} ou null. */
+  function ajustarContainerContraste(hue, sat, escuro) {
+    var satTexto = Math.min(70, sat + 10);
+    var lFundoPref = escuro ? 30 : 90;
+    var lTextoPref = escuro ? 92 : 16;
+    // --on-surface e --on-surface-variant reais de cada tema (CSS).
+    var textosDoTema = escuro
+      ? [[236, 233, 251], [179, 173, 210]]
+      : [[23, 20, 43], [85, 80, 110]];
+    var candidatos = [];
+    var lMin = escuro ? 8 : 78, lMax = escuro ? 42 : 97;
+    for (var l = lMin; l <= lMax; l += 1) candidatos.push(l);
+    candidatos.sort(function (a, b) {
+      return Math.abs(a - lFundoPref) - Math.abs(b - lFundoPref);
+    });
+    for (var i = 0; i < candidatos.length; i++) {
+      var lFundo = candidatos[i];
+      var fundoRgb = hslParaRgb(hue, sat, lFundo);
+      var ok = true;
+      for (var j = 0; j < textosDoTema.length; j++) {
+        if (razaoContraste(textosDoTema[j], fundoRgb) < CONTRASTE_MINIMO) { ok = false; break; }
+      }
+      if (!ok) continue;
+      var texto = ajustarCorContraste(hue, satTexto, [fundoRgb], lTextoPref);
+      if (texto) {
+        return { lFundo: lFundo, satFundo: sat, lTexto: texto.l, satTexto: satTexto };
+      }
+    }
+    return null;
+  }
+  /* contraste:fim */
+
+  function rgbParaHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+    if (max === min) return [260, 30, l * 100];
+    var d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min), h;
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0));
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return [h * 60, s * 100, l * 100];
+  }
+
+  var corCapaChave = null;   // url+tema já processados (evita repetir)
+  var corCapaGeracao = 0;    // invalida carregamento de livro anterior
+  function removerVariaveisCor() {
+    var raiz = document.documentElement.style;
+    ["--primary", "--on-primary", "--primary-container", "--on-primary-container",
+     "--secondary", "--on-secondary", "--secondary-container", "--on-secondary-container",
+     "--tertiary", "--on-tertiary"]
+      .forEach(function (v) { raiz.removeProperty(v); });
+    var meta = $('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", temaEfetivo() === "escuro" ? "#17142e" : "#4f46e5");
+  }
+  function aplicarCorCapa(url) {
+    if (!settings.corDaCapa || !url) { limparCorCapa(); return; }
+    var chave = url + "|" + temaEfetivo();
+    if (corCapaChave === chave) return;
+    corCapaChave = chave;
+    var geracao = ++corCapaGeracao;
+    removerVariaveisCor(); // trocou de livro: nunca mantém a cor anterior
+    var img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = function () {
+      if (geracao !== corCapaGeracao) return;
+      try {
+        var c = document.createElement("canvas"); c.width = c.height = 24;
+        var ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, 24, 24);
+        var dados = ctx.getImageData(0, 0, 24, 24).data;
+        var melhor = null, melhorPeso = -1;
+        for (var i = 0; i < dados.length; i += 4) {
+          var hsl = rgbParaHsl(dados[i], dados[i + 1], dados[i + 2]);
+          var peso = hsl[1] * (1 - Math.abs(hsl[2] - 48) / 60);
+          if (peso > melhorPeso) { melhorPeso = peso; melhor = hsl; }
+        }
+        // Capa cinza/sem cor: limpa e volta ao índigo (chave fica, sem repetir).
+        if (!melhor || melhor[1] < 12) { removerVariaveisCor(); return; }
+        var h = Math.round(melhor[0]), s = Math.min(78, Math.max(42, melhor[1]));
+        var escuro = temaEfetivo() === "escuro";
+        // Fundos reais dos dois temas (bg + surface do CSS).
+        var fundos = escuro
+          ? [[13, 11, 30], [23, 20, 46], [31, 27, 61]]
+          : [[245, 244, 251], [255, 255, 255], [239, 237, 248]];
+        var lPref = escuro ? 76 : 42;
+        var primaria = ajustarCorContraste(h, s, fundos, lPref);
+        var secundaria = ajustarCorContraste((h + 32) % 360, s, fundos, escuro ? 78 : 44);
+        var terciaria = ajustarCorContraste((h + 64) % 360, s, fundos, escuro ? 80 : 46);
+        if (!primaria || !secundaria || !terciaria) { removerVariaveisCor(); return; }
+        var raiz = document.documentElement.style;
+        function aplicar(nome, ajuste, hue, sat, textoPreto) {
+          if (!ajuste) return;
+          raiz.setProperty(nome, "hsl(" + hue + " " + sat + "% " + ajuste.l + "%)");
+          raiz.setProperty("--on-" + nome.slice(2),
+            (textoPreto == null ? ajuste.textoPreto : textoPreto) ? "#000000" : "#ffffff");
+        }
+        // O texto sobre --primary também aparece sobre os gradientes
+        // primary→secondary→tertiary (logo, capa placeholder, FAB):
+        // preto ou branco é escolhido pelo pior caso dos três fundos.
+        var fundosGradiente = [primaria.rgb, secundaria.rgb, terciaria.rgb];
+        function piorRazao(textoRgb) {
+          return Math.min.apply(null, fundosGradiente.map(function (f) {
+            return razaoContraste(textoRgb, f);
+          }));
+        }
+        var onPrimariaPreto = piorRazao([0, 0, 0]) >= piorRazao([255, 255, 255]);
+        aplicar("--primary", primaria, h, s, onPrimariaPreto);
+        aplicar("--secondary", secundaria, (h + 32) % 360, s);
+        aplicar("--tertiary", terciaria, (h + 64) % 360, s);
+        // Containers: fundo E texto calculados juntos (a luminosidade
+        // do fundo se ajusta à matiz — ver ajustarContainerContraste).
+        // Se algo não passar, mantém o container padrão do tema, que
+        // já tem contraste, em vez de fundo novo com texto velho.
+        function container(nome, hue, sat) {
+          var ajuste = ajustarContainerContraste(hue, sat, escuro);
+          if (!ajuste) return;
+          raiz.setProperty(nome,
+            "hsl(" + hue + " " + ajuste.satFundo + "% " + ajuste.lFundo + "%)");
+          raiz.setProperty("--on-" + nome.slice(2),
+            "hsl(" + hue + " " + ajuste.satTexto + "% " + ajuste.lTexto + "%)");
+        }
+        container("--primary-container", h, Math.round(s * 0.75));
+        container("--secondary-container", (h + 32) % 360, Math.round(s * 0.7));
+        var meta = $('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content",
+          "hsl(" + h + " " + s + "% " + (escuro ? 22 : primaria.l) + "%)");
+      } catch (e) {
+        // Capa sem CORS/ilegível: limpa e mantém o índigo, sem cor presa.
+        if (geracao === corCapaGeracao) removerVariaveisCor();
+      }
+    };
+    img.onerror = function () {
+      if (geracao === corCapaGeracao) removerVariaveisCor();
+    };
+    img.src = url;
+  }
+  function limparCorCapa() {
+    corCapaChave = null;
+    corCapaGeracao++;
+    removerVariaveisCor();
+  }
+
+  /* ---------------- livros: campos tolerantes ---------------- */
+  var urlsCapa = {};
+  /* URL de capa exibível só se for blob:/data: de imagem local.
+     Registro antigo/backup com capaUrl remota (mesmo de host
+     conhecido) NÃO é exibido como hotlink: fica o placeholder, até
+     a capa existir como blob baixado e validado no aparelho. Isso
+     também impede backup adulterado de injetar CSS/URL arbitrária. */
+  function urlCapaSegura(url) {
+    var u = String(url || "");
+    if (/^blob:/.test(u)) return u;
+    if (/^data:image\/(jpeg|png|gif|webp|avif|bmp);base64,/i.test(u)) return u;
+    return null;
+  }
+  function capaUrl(livro) {
+    if (!livro) return null;
+    if (livro.capaUrl && urlCapaSegura(livro.capaUrl)) return livro.capaUrl;
+    if (livro.capa && typeof livro.capa === "string" && urlCapaSegura(livro.capa)) return livro.capa;
+    var blob = livro.capaBlob || (livro.capa instanceof Blob ? livro.capa : null);
+    if (blob) {
+      if (!urlsCapa[livro.id]) urlsCapa[livro.id] = URL.createObjectURL(blob);
+      return urlsCapa[livro.id];
+    }
+    return null;
+  }
+  function statusLivro(l) {
+    var s = fold(l && l.status);
+    if (s === "ouvido" || s.indexOf("conclu") >= 0 || s.indexOf("termin") >= 0) return "concluido";
+    if (s === "ouvindo" || s.indexOf("lendo") >= 0 || s.indexOf("andamento") >= 0) return "ouvindo";
+    if (progressoLivro(l) > 0 && progressoLivro(l) < 1) return "ouvindo";
+    return "quero-ouvir";
+  }
+  function statusParaSalvar(interno) {
+    return interno === "concluido" ? "OUVIDO" : interno === "ouvindo" ? "OUVINDO" : "QUERO_OUVIR";
+  }
+  function progressoLivro(l) {
+    if (!l) return 0;
+    var st = fold(l.status);
+    if (st === "ouvido" || st.indexOf("conclu") >= 0) return 1;
+    if (typeof l.progresso === "number") return Math.min(1, Math.max(0, l.progresso > 1 ? l.progresso / 100 : l.progresso));
+    if (l.progresso && typeof l.progresso.percentual === "number") return Math.min(1, l.progresso.percentual / 100);
+    var cap = posicaoLivro(l).capitulo, total = l.totalCapitulos || (l.capitulos && l.capitulos.length) || 0;
+    return total ? Math.min(1, cap / total) : 0;
+  }
+  function posicaoLivro(l) {
+    var p = (l && typeof l.progresso === "object" && l.progresso) || {};
+    return {
+      capitulo: Number(l && (l.capituloAtual != null ? l.capituloAtual
+        : l.progressoCapitulo != null ? l.progressoCapitulo : p.capitulo)) || 0,
+      frase: Number(l && (l.fraseAtual != null ? l.fraseAtual
+        : l.progressoFrase != null ? l.progressoFrase : p.frase)) || 0
+    };
+  }
+  function restanteLivro(l) {
+    var total = Number(l && (l.duracaoMinutos || (l.duracaoEstimadaMs ? l.duracaoEstimadaMs / 60000 : 0))) || 0;
+    if (!total && l && l.totalFrases) total = l.totalFrases * 0.07; // ~4,2s por frase
+    if (!total) return "";
+    var resta = total * (1 - progressoLivro(l));
+    return resta > 1 ? "faltam " + fmtDuracao(resta) : "";
+  }
+  function capaHtml(livro, selo) {
+    var url = capaUrl(livro);
+    var titulo = (livro && livro.titulo) || "Sem título";
+    var iniciais = titulo.split(/\s+/).filter(Boolean).slice(0, 3)
+      .map(function (p) { return p[0].toUpperCase(); }).join("");
+    return '<span class="capa">' +
+      (url ? '<img src="' + esc(url) + '" alt="" loading="lazy" data-capa-img data-iniciais="' +
+             esc(iniciais) + '">'
+           : '<span class="capa-placeholder">' + icone("auto_stories") +
+             '<span class="iniciais">' + esc(iniciais) + "</span></span>") +
+      (selo ? '<span class="selo">' + esc(selo) + "</span>" : "") +
+      '<span class="play-flutuante">' + icone("play_arrow", "fill") + "</span></span>";
+  }
+  function cardLivro(l) {
+    var prog = progressoLivro(l), status = statusLivro(l);
+    var selo = status === "concluido" ? "Concluído" : status === "quero-ouvir" ? "Na lista" : "";
+    var meta = "";
+    if (settings.mostrarRestante !== false && status === "ouvindo" && restanteLivro(l))
+      meta = '<span class="card-meta">' + icone("schedule") + esc(restanteLivro(l)) + "</span>";
+    else if (l.formato)
+      meta = '<span class="card-meta">' + icone("menu_book") + esc(String(l.formato).toUpperCase()) + "</span>";
+    return '<button type="button" class="card-livro" data-livro="' + esc(l.id) + '" aria-label="' +
+      esc(l.titulo || "Livro") + (l.autor ? ", de " + esc(l.autor) : "") + '">' +
+      capaHtml(l, selo) +
+      '<span class="card-titulo">' + esc(l.titulo || "Sem título") + "</span>" +
+      '<span class="card-autor">' + esc(l.autor || "Autor desconhecido") + "</span>" +
+      (settings.mostrarProgresso !== false && prog > 0
+        ? '<span class="barra-progresso" role="progressbar" aria-valuenow="' + Math.round(prog * 100) +
+          '" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso"><i style="width:' + Math.round(prog * 100) + '%"></i></span>'
+        : "") + meta + "</button>";
+  }
+  function ordenar(lista) {
+    var ord = fold(settings.ordenacao || "recentes");
+    var copia = lista.slice();
+    if (ord.indexOf("titulo") >= 0 || ord.indexOf("alfabet") >= 0)
+      copia.sort(function (a, b) { return fold(a.titulo).localeCompare(fold(b.titulo), "pt-BR"); });
+    else if (ord.indexOf("autor") >= 0)
+      copia.sort(function (a, b) { return fold(a.autor).localeCompare(fold(b.autor), "pt-BR"); });
+    else if (ord.indexOf("progresso") >= 0)
+      copia.sort(function (a, b) { return progressoLivro(b) - progressoLivro(a); });
+    else
+      copia.sort(function (a, b) {
+        return (b.ultimoPlay || b.ultimoAcesso || b.adicionadoEm || 0) - (a.ultimoPlay || a.ultimoAcesso || a.adicionadoEm || 0);
+      });
+    return copia;
+  }
+  async function recarregarLivros() {
+    try { livros = (DB && (await DB.allBooks())) || []; }
+    catch (e) { livros = []; toast("Não consegui ler a biblioteca neste navegador."); }
+    return livros;
+  }
+  function livroPorId(id) { return livros.filter(function (l) { return String(l.id) === String(id); })[0]; }
+
+  /* ---------------- login Google / modo de teste ---------------- */
+  function conta() { return settings.conta || {}; }
+  function entrar(contaNova) {
+    settings.conta = Object.assign({}, conta(), contaNova, { logado: true });
+    salvarSettings();
+    $("#tela-login").hidden = true;
+    $("#app").hidden = false;
+    atualizarAvatar();
+    navegar("biblioteca");
+  }
+  function sair() {
+    settings.conta = Object.assign({}, conta(), { logado: false, expiraEm: 0 });
+    salvarSettings();
+    if (Player) Player.stop();
+    $("#app").hidden = true;
+    $("#tela-login").hidden = false;
+    prepararLogin();
+  }
+  function fotoSegura(url) {
+    try {
+      var parsed = new URL(String(url || ""));
+      return parsed.protocol === "https:" &&
+        /(^|\.)googleusercontent\.com$/.test(parsed.hostname.toLowerCase());
+    } catch (e) { return false; }
+  }
+  function atualizarAvatar() {
+    var btn = $("#btn-conta"), c = conta();
+    btn.innerHTML = fotoSegura(c.foto)
+      ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer">'
+      : icone("person");
+    btn.setAttribute("aria-label", c.nome ? "Conta de " + c.nome + " e ajustes" : "Conta e ajustes");
+  }
+  function decodificarJwt(token) {
+    try {
+      var parte = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      return JSON.parse(decodeURIComponent(escape(atob(parte))));
+    } catch (e) { return {}; }
+  }
+  function prepararLogin(avisoInicial) {
+    var metaId = document.querySelector('meta[name="audiolivros-google-client-id"]');
+    var clientId = String(window.AUDIOLIVROS_GOOGLE_CLIENT_ID ||
+      (metaId && metaId.getAttribute("content")) || "").trim();
+    var aviso = $("#login-aviso"), btnTeste = $("#btn-modo-teste"), alvo = $("#google-btn");
+    alvo.innerHTML = "";
+    if (!clientId) {
+      // Sem Client ID configurado: nada de login falso — modo de teste rotulado.
+      aviso.textContent = avisoInicial || "Login Google ainda não configurado neste site.";
+      btnTeste.hidden = false;
+      return;
+    }
+    aviso.textContent = avisoInicial || "";
+    btnTeste.hidden = true;
+    var iniciar = function () {
+      if (!window.google || !google.accounts || !google.accounts.id) {
+        aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
+        btnTeste.hidden = false;
+        return;
+      }
+      google.accounts.id.initialize({
+        client_id: clientId,
+        callback: function (resp) {
+          var dados = decodificarJwt(resp.credential || "");
+          var expiraEm = Number(dados.exp) ? Number(dados.exp) * 1000 : 0;
+          if (!expiraEm || expiraEm <= Date.now()) {
+            aviso.textContent = "A sessão do Google já veio expirada. Tente entrar de novo.";
+            return;
+          }
+          entrar({ nome: dados.name || "", email: dados.email || "",
+            foto: fotoSegura(dados.picture) ? dados.picture : "",
+            teste: false, expiraEm: expiraEm });
+          toast("Bem-vindo(a) de volta!");
+        }
+      });
+      google.accounts.id.renderButton(alvo, {
+        theme: temaEfetivo() === "escuro" ? "filled_black" : "outline",
+        size: "large", shape: "pill", text: "continue_with", locale: "pt-BR", width: 320
+      });
+    };
+    if (window.google && google.accounts) { iniciar(); return; }
+    var s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client";
+    s.async = true; s.defer = true;
+    s.onload = iniciar;
+    s.onerror = function () {
+      aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
+      btnTeste.hidden = false;
+    };
+    document.head.appendChild(s);
+  }
+
+  /* ---------------- navegação ---------------- */
+  function navegar(destino, id) {
+    vista = destino;
+    if (id != null) livroAtualId = id;
+    $$("[data-nav]").forEach(function (b) {
+      if (b.dataset.nav === destino) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    var main = $("#conteudo");
+    if (destino === "biblioteca") renderBiblioteca(main);
+    else if (destino === "busca") renderBusca(main);
+    else if (destino === "vozes") renderVozes(main);
+    else if (destino === "ajustes") renderAjustes(main);
+    else if (destino === "detalhe") renderDetalhe(main);
+    else if (destino === "importar") renderImportar(main);
+    window.scrollTo({ top: 0 });
+  }
+
+  /* ---------------- biblioteca em prateleiras ---------------- */
+  function prateleirasVisiveis() {
+    return {
+      continuar: settings.mostrarContinuar !== false,
+      queroOuvir: settings.mostrarQuero !== false,
+      recentes: settings.mostrarRecentes !== false,
+      series: settings.mostrarSeries !== false,
+      colecoes: settings.mostrarColecoes !== false,
+      soTexto: settings.mostrarSoTexto !== false,
+      concluidos: true
+    };
+  }
+  function prateleiraHtml(chave, titulo, iconeNome, lista) {
+    if (!lista.length) return "";
+    var limite = limitePrateleira[chave] || paginaTamanho();
+    var visiveis = lista.slice(0, limite);
+    return '<section class="prateleira" aria-label="' + esc(titulo) + '">' +
+      '<div class="prateleira-cabeca">' + icone(iconeNome) + "<h2>" + esc(titulo) + "</h2>" +
+      '<div class="setas">' +
+      '<button type="button" class="seta" data-rolar="-1" data-trilho="' + chave + '" aria-label="Ver anteriores em ' + esc(titulo) + '">' + icone("chevron_left") + "</button>" +
+      '<button type="button" class="seta" data-rolar="1" data-trilho="' + chave + '" aria-label="Ver próximos em ' + esc(titulo) + '">' + icone("chevron_right") + "</button>" +
+      "</div></div>" +
+      '<div class="trilho" id="trilho-' + chave + '">' + visiveis.map(cardLivro).join("") +
+      (lista.length > limite
+        ? '<button type="button" class="btn btn-tonal mostrar-mais" data-mais="' + chave + '">' +
+          icone("add") + " Mostrar mais (" + (lista.length - limite) + ")</button>"
+        : "") +
+      "</div></section>";
+  }
+  function renderBiblioteca(main) {
+    var vis = prateleirasVisiveis();
+    var continuar = ordenar(livros.filter(function (l) { return statusLivro(l) === "ouvindo"; }));
+    var quero = ordenar(livros.filter(function (l) { return statusLivro(l) === "quero-ouvir"; }));
+    var concluidos = ordenar(livros.filter(function (l) { return statusLivro(l) === "concluido"; }));
+    var recentes = ordenar(livros).slice(0, paginaTamanho());
+    var colecoes = {};
+    livros.forEach(function (l) { if (l.colecao) (colecoes[l.colecao] = colecoes[l.colecao] || []).push(l); });
+
+    var html = '<div class="cabecalho-pagina"><p class="saudacao">' + saudacao() + "</p>" +
+      "<h1>Sua biblioteca</h1><p>Retome de onde parou e descubra novas vozes.</p></div>";
+    if (!livros.length) {
+      html += '<div class="vazio">' + icone("library_books") +
+        "<h2>Nenhum livro ainda</h2><p>Importe um EPUB, PDF, TXT, MD ou HTML da sua coleção e ele vira audiolivro aqui, " +
+        "com capítulos, marcadores e leitura acompanhada por frase.</p>" +
+        '<button type="button" class="btn btn-primario btn-grande" data-acao="importar">' +
+        icone("upload") + " Importar meu primeiro livro</button></div>";
+      main.innerHTML = html;
+      return;
+    }
+    if (vis.continuar) html += prateleiraHtml("continuar", "Continuar ouvindo", "play_arrow", continuar);
+    if (vis.queroOuvir) html += prateleiraHtml("quero", "Quero ouvir", "bookmark", quero);
+    if (vis.colecoes) {
+      Object.keys(colecoes).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); }).forEach(function (nome) {
+        html += prateleiraHtml("colecao-" + fold(nome).replace(/\W+/g, "-"), nome, "collections_bookmark", ordenar(colecoes[nome]));
+      });
+    }
+    if (vis.series) {
+      var series = {};
+      livros.forEach(function (l) { if (l.serie) (series[l.serie] = series[l.serie] || []).push(l); });
+      Object.keys(series).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); }).forEach(function (nome) {
+        var daSerie = series[nome].slice().sort(function (a, b) {
+          return (Number(a.numeroSerie) || 0) - (Number(b.numeroSerie) || 0);
+        });
+        html += prateleiraHtml("serie-" + fold(nome).replace(/\W+/g, "-"), nome, "queue_music", daSerie);
+      });
+    }
+    if (vis.soTexto) {
+      var soTexto = ordenar(livros.filter(function (l) {
+        return /^(txt|md|html|texto)$/i.test(String(l.formato || ""));
+      }));
+      html += prateleiraHtml("so-texto", "Só texto", "menu_book", soTexto);
+    }
+    if (vis.recentes && recentes.length) {
+      html += '<section class="prateleira" aria-label="Recentes"><div class="prateleira-cabeca">' +
+        icone("schedule") + "<h2>Recentes</h2></div><div class=\"lista-recentes\">" +
+        recentes.map(function (l) {
+          var quando = l.ultimoPlay || l.ultimoAcesso || l.adicionadoEm;
+          var rotulo = quando ? new Date(quando).toLocaleDateString("pt-BR", { day: "numeric", month: "short" }) : "";
+          return '<button type="button" class="item-recente" data-livro="' + esc(l.id) + '">' +
+            capaHtml(l) + '<span class="info"><b>' + esc(l.titulo || "Sem título") + "</b><span>" +
+            esc(l.autor || "") + (rotulo ? " · " + rotulo : "") + "</span></span>" +
+            icone("play_arrow") + "</button>";
+        }).join("") + "</div></section>";
+    }
+    if (vis.concluidos) html += prateleiraHtml("concluidos", "Concluídos", "check", concluidos);
+    if (html.indexOf("prateleira") < 0)
+      html += '<div class="vazio">' + icone("visibility") + "<h2>Prateleiras ocultas</h2>" +
+        "<p>Você escondeu todas as prateleiras. Reative em Ajustes → Biblioteca.</p>" +
+        '<button type="button" class="btn btn-tonal" data-nav="ajustes">Abrir ajustes</button></div>';
+    main.innerHTML = html;
+  }
+
+  /* ---------------- busca com filtros ---------------- */
+  function renderBusca(main) {
+    var colecoes = [];
+    livros.forEach(function (l) { if (l.colecao && colecoes.indexOf(l.colecao) < 0) colecoes.push(l.colecao); });
+    var formatos = [];
+    livros.forEach(function (l) { if (l.formato && formatos.indexOf(String(l.formato).toLowerCase()) < 0) formatos.push(String(l.formato).toLowerCase()); });
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1>Busca</h1><p>Procure na sua biblioteca por título, autor, série ou coleção.</p></div>' +
+      '<div class="busca-campo">' + icone("search") +
+      '<input id="busca-texto" type="search" placeholder="Buscar título, autor ou série…" value="' + esc(busca.texto) +
+      '" aria-label="Buscar na biblioteca" autocomplete="off"></div>' +
+      '<div class="filtros" role="group" aria-label="Filtros">' +
+      [["todos", "Todos"], ["ouvindo", "Ouvindo"], ["quero-ouvir", "Quero ouvir"], ["concluido", "Concluídos"]]
+        .map(function (f) {
+          return '<button type="button" class="chip" data-filtro-status="' + f[0] + '" aria-pressed="' +
+            (busca.status === f[0]) + '">' + f[1] + "</button>";
+        }).join("") +
+      (colecoes.length
+        ? '<select id="busca-colecao" class="select-inline" aria-label="Filtrar por coleção">' +
+          '<option value="todas">Todas as coleções</option>' +
+          colecoes.map(function (c) {
+            return '<option value="' + esc(c) + '"' + (busca.colecao === c ? " selected" : "") + ">" + esc(c) + "</option>";
+          }).join("") + "</select>"
+        : "") +
+      (formatos.length > 1
+        ? '<select id="busca-formato" class="select-inline" aria-label="Filtrar por formato">' +
+          '<option value="todos">Todos os formatos</option>' +
+          formatos.map(function (f) {
+            return '<option value="' + esc(f) + '"' + (busca.formato === f ? " selected" : "") + ">" + esc(f.toUpperCase()) + "</option>";
+          }).join("") + "</select>"
+        : "") +
+      "</div><div id=\"busca-resultados\"></div>";
+    var input = $("#busca-texto");
+    input.addEventListener("input", function () { busca.texto = input.value; atualizarResultadosBusca(); });
+    $$("[data-filtro-status]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        busca.status = b.dataset.filtroStatus;
+        $$("[data-filtro-status]", main).forEach(function (x) {
+          x.setAttribute("aria-pressed", String(x === b));
+        });
+        atualizarResultadosBusca();
+      });
+    });
+    var selC = $("#busca-colecao"), selF = $("#busca-formato");
+    if (selC) selC.addEventListener("change", function () { busca.colecao = selC.value; atualizarResultadosBusca(); });
+    if (selF) selF.addEventListener("change", function () { busca.formato = selF.value; atualizarResultadosBusca(); });
+    atualizarResultadosBusca();
+    if (window.innerWidth > 760) input.focus();
+  }
+  function atualizarResultadosBusca() {
+    var alvo = $("#busca-resultados");
+    if (!alvo) return;
+    var q = fold(busca.texto);
+    var achados = ordenar(livros.filter(function (l) {
+      if (busca.status !== "todos" && statusLivro(l) !== busca.status) return false;
+      if (busca.colecao !== "todas" && l.colecao !== busca.colecao) return false;
+      if (busca.formato !== "todos" && String(l.formato || "").toLowerCase() !== busca.formato) return false;
+      if (!q) return true;
+      return fold([l.titulo, l.autor, l.serie, l.colecao, l.editora].join(" ")).indexOf(q) >= 0;
+    }));
+    alvo.innerHTML = achados.length
+      ? '<p class="card-meta" style="margin-bottom:16px">' + achados.length +
+        (achados.length === 1 ? " livro encontrado" : " livros encontrados") + '</p><div class="grade">' +
+        achados.map(cardLivro).join("") + "</div>"
+      : '<div class="vazio">' + icone("search") + "<h2>Nada por aqui</h2>" +
+        "<p>Nenhum livro bate com essa busca e filtros. Tente outro termo ou limpe os filtros.</p></div>";
+  }
+
+  /* ---------------- detalhe do livro ---------------- */
+  async function renderDetalhe(main) {
+    var l = livroPorId(livroAtualId);
+    if (!l) { navegar("biblioteca"); return; }
+    main.innerHTML = '<p class="card-meta">' + icone("schedule") + " Carregando…</p>";
+    var capitulos = [], marcadores = [];
+    try { capitulos = (DB && (await DB.getChapters(l.id))) || []; } catch (e) { capitulos = []; }
+    try { marcadores = (DB && (await DB.bookmarks(l.id))) || []; } catch (e) { marcadores = []; }
+    capitulosDetalhe = capitulos;
+    if (vista !== "detalhe" || String(livroAtualId) !== String(l.id)) return;
+    var pos = posicaoLivro(l), prog = progressoLivro(l), status = statusLivro(l);
+    var totalFrases = capitulos.reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
+    var etiquetas = [];
+    if (l.serie) etiquetas.push(l.serie + (l.numeroSerie ? " · livro " + l.numeroSerie : ""));
+    if (l.editora) etiquetas.push(l.editora + (l.ano ? " · " + l.ano : ""));
+    else if (l.ano) etiquetas.push(String(l.ano));
+    if (l.paginas) etiquetas.push(l.paginas + " páginas");
+    if (l.formato) etiquetas.push(String(l.formato).toUpperCase());
+    if (capitulos.length) etiquetas.push(capitulos.length + " capítulos");
+    if (totalFrases) etiquetas.push("≈ " + fmtDuracao(totalFrases * 0.07 / (l.velocidade || settings.velocidadePadrao || 1)) + " de narração");
+    var colecoes = [];
+    livros.forEach(function (x) { if (x.colecao && colecoes.indexOf(x.colecao) < 0) colecoes.push(x.colecao); });
+
+    main.innerHTML =
+      '<button type="button" class="btn btn-texto" data-nav="biblioteca" style="margin-bottom:14px">' +
+      icone("arrow_back") + " Biblioteca</button>" +
+      '<div class="detalhe-hero"><div class="detalhe-capa">' + capaHtml(l) + "</div>" +
+      '<div class="detalhe-info"><h1>' + esc(l.titulo || "Sem título") + "</h1>" +
+      '<p class="detalhe-autor">' + esc(l.autor || "Autor desconhecido") + "</p>" +
+      '<div class="etiquetas">' + etiquetas.map(function (e) {
+        return '<span class="etiqueta">' + esc(e) + "</span>";
+      }).join("") + "</div>" +
+      (prog > 0 ? '<div><div class="barra-progresso" role="progressbar" aria-valuenow="' + Math.round(prog * 100) +
+        '" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso"><i style="width:' + Math.round(prog * 100) +
+        '%"></i></div><p class="card-meta" style="margin-top:6px">' + Math.round(prog * 100) + "% ouvido" +
+        (restanteLivro(l) ? " · " + esc(restanteLivro(l)) : "") + "</p></div>" : "") +
+      (l.sinopse ? '<p class="sinopse">' + esc(l.sinopse) + "</p>" : "") +
+      '<div class="acoes-linha">' +
+      '<button type="button" class="btn btn-primario btn-grande" id="btn-ouvir">' + icone("play_arrow", "fill") +
+      (prog > 0 && status !== "concluido"
+        ? (settings.retomarAoAbrir === false ? " Ouvir do começo" : " Continuar ouvindo")
+        : " Ouvir agora") + "</button>" +
+      '<button type="button" class="btn btn-tonal" id="btn-editar">' + icone("edit") + " Editar</button>" +
+      '<button type="button" class="btn btn-perigo" id="btn-excluir">' + icone("delete") + " Excluir</button></div>" +
+      '<div class="grade-campos" style="margin-top:6px">' +
+      '<label class="campo">Status<select id="det-status">' +
+      [["quero-ouvir", "Quero ouvir"], ["ouvindo", "Ouvindo"], ["concluido", "Concluído"]].map(function (o) {
+        return '<option value="' + o[0] + '"' + (status === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+      }).join("") + "</select></label>" +
+      '<label class="campo">Coleção<input id="det-colecao" list="lista-colecoes" value="' + esc(l.colecao || "") +
+      '" placeholder="Ex.: Ficção, Estudos…"><datalist id="lista-colecoes">' +
+      colecoes.map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist></label>" +
+      '<label class="campo">Velocidade deste livro<select id="det-velocidade">' +
+      [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2].map(function (v) {
+        var atual = Number(l.velocidade || settings.velocidadePadrao || 1);
+        return '<option value="' + v + '"' + (Math.abs(atual - v) < 0.01 ? " selected" : "") + ">" +
+          String(v).replace(".", ",") + "×</option>";
+      }).join("") + "</select></label></div></div></div>" +
+
+      '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
+      (capitulos.length
+        ? capitulos.map(function (c, i) {
+            return '<button type="button" class="capitulo-item' + (i === pos.capitulo && prog > 0 ? " atual" : "") +
+              '" data-capitulo="' + i + '"><span class="num">' + (i + 1) + '</span><span class="info"><b>' +
+              esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + " frases · ≈ " +
+              fmtDuracao((c.frases || []).length * 0.07) + "</span></span>" + icone("play_arrow") + "</button>";
+          }).join("")
+        : '<p class="sub">Nenhum capítulo guardado para este livro. Reimporte o arquivo se algo falhou.</p>') +
+      "</section>" +
+
+      '<section class="cartao"><h2>' + icone("bookmarks") + " Marcadores</h2>" +
+      (marcadores.length
+        ? marcadores.map(function (m) {
+            return '<div class="marcador-item">' + icone("bookmark") + '<div class="info"><b>' +
+              esc((capitulos[m.capitulo] && capitulos[m.capitulo].titulo) || "Capítulo " + ((m.capitulo || 0) + 1)) +
+              "</b>" + (m.nota ? "<div>" + esc(m.nota) + "</div>" : "") +
+              (m.trecho ? '<div class="trecho">“' + esc(m.trecho) + '”</div>' : "") +
+              '<div class="acoes-linha" style="margin-top:8px">' +
+              '<button type="button" class="btn btn-tonal" data-marcador-ouvir="' + esc(m.id) + '">' +
+              icone("play_arrow") + " Ouvir daqui</button>" +
+              '<button type="button" class="btn btn-texto" data-marcador-excluir="' + esc(m.id) + '">' +
+              icone("delete") + " Apagar</button></div></div></div>";
+          }).join("")
+        : '<p class="sub">Nenhum marcador ainda. Durante a reprodução, toque em “Marcar” para guardar um trecho com nota.</p>') +
+      "</section>";
+
+    // Sem posição explícita: tocarLivro/Player respeitam o ajuste
+    // "Retomar de onde parou" (retoma ou começa do início).
+    $("#btn-ouvir").addEventListener("click", function () { tocarLivro(l); });
+    $("#btn-excluir").addEventListener("click", function () { confirmarExcluir(l); });
+    $("#btn-editar").addEventListener("click", function () { dialogoEditar(l); });
+    $("#det-status").addEventListener("change", async function (e) {
+      l.status = statusParaSalvar(e.target.value);
+      await DB.putBook(l); toast("Status atualizado."); renderDetalhe(main);
+    });
+    $("#det-colecao").addEventListener("change", async function (e) {
+      l.colecao = e.target.value.trim();
+      await DB.putBook(l); toast(l.colecao ? "Movido para “" + l.colecao + "”." : "Coleção removida.");
+    });
+    $("#det-velocidade").addEventListener("change", async function (e) {
+      l.velocidade = Number(e.target.value);
+      await DB.putBook(l);
+      if (Player && Player.state && String(Player.state.bookId) === String(l.id)) Player.setSpeed(l.velocidade);
+      toast("Velocidade do livro: " + e.target.value.replace(".", ",") + "×.");
+    });
+    $$("[data-capitulo]", main).forEach(function (b) {
+      b.addEventListener("click", function () { tocarLivro(l, Number(b.dataset.capitulo), 0); });
+    });
+    $$("[data-marcador-ouvir]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var m = marcadores.filter(function (x) { return String(x.id) === b.dataset.marcadorOuvir; })[0];
+        if (m) tocarLivro(l, m.capitulo || 0, m.frase || 0);
+      });
+    });
+    $$("[data-marcador-excluir]", main).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        await DB.deleteBookmark(Number(b.dataset.marcadorExcluir));
+        toast("Marcador apagado."); renderDetalhe(main);
+      });
+    });
+  }
+  function confirmarExcluir(l) {
+    abrirDialogo("<h2>Excluir “" + esc(l.titulo || "este livro") + "”?</h2>" +
+      "<p>O livro, os capítulos e os marcadores saem da biblioteca deste navegador. Não dá para desfazer.</p>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-perigo" id="dlg-excluir">' + icone("delete") + " Excluir</button></div>");
+    $("#dlg-excluir").addEventListener("click", async function () {
+      if (Player && Player.state && String(Player.state.bookId) === String(l.id)) Player.stop();
+      await DB.deleteBook(l.id);
+      if (urlsCapa[l.id]) { URL.revokeObjectURL(urlsCapa[l.id]); delete urlsCapa[l.id]; }
+      fecharDialogo();
+      await recarregarLivros();
+      toast("Livro excluído.");
+      navegar("biblioteca");
+    });
+  }
+  function dialogoEditar(l) {
+    abrirDialogo("<h2>Editar livro</h2>" +
+      '<div class="grade-campos">' +
+      campoTexto("ed-titulo", "Título", l.titulo) + campoTexto("ed-autor", "Autor", l.autor) +
+      campoTexto("ed-serie", "Série", l.serie) + campoTexto("ed-numero", "Nº na série", l.numeroSerie) +
+      campoTexto("ed-editora", "Editora", l.editora) + campoTexto("ed-ano", "Ano", l.ano) +
+      campoTexto("ed-isbn", "ISBN", l.isbn) + "</div>" +
+      '<label class="campo" style="margin-top:14px">Sinopse<textarea id="ed-sinopse" rows="4">' +
+      esc(l.sinopse || "") + "</textarea></label>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-primario" id="dlg-salvar">' + icone("check") + " Salvar</button></div>");
+    $("#dlg-salvar").addEventListener("click", async function () {
+      l.titulo = $("#ed-titulo").value.trim() || l.titulo;
+      l.autor = $("#ed-autor").value.trim();
+      l.serie = $("#ed-serie").value.trim();
+      l.numeroSerie = $("#ed-numero").value.trim();
+      l.editora = $("#ed-editora").value.trim();
+      l.ano = $("#ed-ano").value.trim();
+      l.isbn = $("#ed-isbn").value.trim();
+      l.sinopse = $("#ed-sinopse").value.trim();
+      await DB.putBook(l);
+      fecharDialogo(); toast("Livro atualizado.");
+      renderDetalhe($("#conteudo"));
+    });
+  }
+  function campoTexto(id, rotulo, valor) {
+    return '<label class="campo">' + rotulo + '<input id="' + id + '" value="' + esc(valor || "") + '"></label>';
+  }
+
+  /* ---------------- importar (metadados SEMPRE confirmados) ---------------- */
+  function renderImportar(main) {
+    if (importacao && importacao.parsed) { renderConfirmarImportacao(main); return; }
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1>Importar livro</h1>' +
+      "<p>Adicione um arquivo para gerar o áudio. O livro fica neste navegador.</p></div>" +
+      '<div class="zona-soltar" id="zona-soltar">' + icone("upload_file") +
+      "<h2>Arraste o arquivo aqui</h2>" +
+      '<div class="formatos"><span class="formato">EPUB<small>Livro digital</small></span>' +
+      '<span class="formato">PDF<small>Documento</small></span>' +
+      '<span class="formato">TXT<small>Texto puro</small></span>' +
+      '<span class="formato">MD<small>Markdown</small></span>' +
+      '<span class="formato">HTML<small>Página salva</small></span></div>' +
+      '<button type="button" class="btn btn-primario btn-grande" id="btn-escolher-arquivo">' +
+      icone("upload") + " Escolher arquivo</button>" +
+      "<p class=\"card-meta\">Depois de ler o arquivo, a busca de capa e dados é automática (só título, autor ou ISBN saem); você confirma tudo antes de salvar — sempre.</p></div>" +
+      '<p id="importar-status" class="aviso" hidden></p>';
+    var zona = $("#zona-soltar");
+    $("#btn-escolher-arquivo").addEventListener("click", function () { $("#input-arquivo").click(); });
+    ["dragenter", "dragover"].forEach(function (ev) {
+      zona.addEventListener(ev, function (e) { e.preventDefault(); zona.classList.add("arrastando"); });
+    });
+    ["dragleave", "drop"].forEach(function (ev) {
+      zona.addEventListener(ev, function (e) { e.preventDefault(); zona.classList.remove("arrastando"); });
+    });
+    zona.addEventListener("drop", function (e) {
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) processarArquivo(f);
+    });
+  }
+  async function processarArquivo(file) {
+    navegar("importar");
+    var status = $("#importar-status");
+    function avisar(txt) { if (status) { status.hidden = false; status.innerHTML = icone("schedule") + esc(txt); } }
+    avisar("Lendo “" + file.name + "”…");
+    try {
+      if (!Importer) throw new Error("Importador indisponível.");
+      var parsed = await Importer.parseFile(file);
+      avisar("Buscando capa e dados do livro automaticamente — você confirma antes de salvar…");
+      var candidatos = [];
+      if (Metadata && podeBuscarMetadados()) {
+        try { candidatos = (await Metadata.candidates(parsed.titulo, parsed.autor, parsed.isbn)) || []; }
+        catch (e) { candidatos = []; }
+      } else if (settings.metadadosSoWifi) {
+        parsed.avisos = (parsed.avisos || []).concat(
+          "Metadados não buscados: o ajuste \u201csó no Wi-Fi\u201d está ligado e a conexão " +
+          "parece ser de celular (ou está sem internet). Confira os dados do arquivo na mão.");
+      }
+      importacao = { parsed: parsed, candidatos: candidatos, escolhido: -1, arquivo: file.name,
+        capaPreview: null, urlsRevogar: [] };
+      renderConfirmarImportacao($("#conteudo"));
+    } catch (e) {
+      importacao = null;
+      // Erro específico chega à tela (DRM, PDF escaneado, senha etc.).
+      avisar(e && e.message ? e.message
+        : "Não consegui ler esse arquivo. Confira se é um EPUB/PDF/TXT/MD/HTML válido e tente de novo.");
+      toast("Falha ao importar o arquivo.");
+    }
+  }
+  function renderConfirmarImportacao(main) {
+    var p = importacao.parsed, cands = importacao.candidatos || [];
+    var totalFrases = (p.capitulos || []).reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1>Confirmar metadados</h1>' +
+      "<p>Confira os dados antes de salvar. Nada entra na biblioteca sem a sua confirmação.</p></div>" +
+      (p.avisos && p.avisos.length
+        ? p.avisos.map(function (a) { return '<p class="aviso">' + icone("warning") + esc(a) + "</p>"; }).join("")
+        : "") +
+      '<section class="cartao"><h2>' + icone("auto_stories") + " Escolha a capa e os dados</h2>" +
+      (cands.length
+        ? '<div class="candidatos" role="radiogroup" aria-label="Resultados encontrados">' +
+          cands.map(function (c, i) {
+            // Sem hotlink: a capa do candidato só é baixada (protegida,
+            // virando blob local) depois que você seleciona o resultado.
+            return '<button type="button" class="candidato" role="radio" aria-checked="' +
+              (importacao.escolhido === i) + '" data-candidato="' + i + '">' +
+              '<span class="check">' + icone("check") + "</span>" +
+              capaHtml({ titulo: c.titulo }) +
+              "<b>" + esc(c.titulo || "Sem título") + "</b><span>" + esc(c.autor || "") +
+              (c.ano ? " · " + esc(c.ano) : "") + (c.editora ? " · " + esc(c.editora) : "") + "</span></button>";
+          }).join("") + "</div>" +
+          '<p class="sub">Toque num resultado para preencher os campos abaixo e ver a capa ' +
+          '(baixada na hora e guardada no aparelho ao salvar; o livro não guarda link remoto) — ou edite tudo na mão.</p>' +
+          '<div id="imp-capa-preview" class="capa-preview"></div>'
+        : '<p class="sub">Não achei resultados nas bases de livros. Confira e complete os dados do arquivo abaixo.</p>') +
+      '<div class="grade-campos">' +
+      campoTexto("imp-titulo", "Título", p.titulo) + campoTexto("imp-autor", "Autor", p.autor) +
+      campoTexto("imp-serie", "Série", p.serie) + campoTexto("imp-numero", "Nº na série", p.numeroSerie) +
+      campoTexto("imp-editora", "Editora", p.editora) + campoTexto("imp-ano", "Ano", p.ano) +
+      campoTexto("imp-isbn", "ISBN", p.isbn) +
+      '<label class="campo">Status inicial<select id="imp-status">' +
+      '<option value="quero-ouvir">Quero ouvir</option><option value="ouvindo">Ouvindo</option></select></label>' +
+      campoTexto("imp-colecao", "Coleção (opcional)", "") + "</div>" +
+      '<label class="campo" style="margin-top:14px">Sinopse<textarea id="imp-sinopse" rows="4">' +
+      esc(p.sinopse || "") + "</textarea></label></section>" +
+
+      '<section class="cartao"><h2>' + icone("playlist_play") + " Prévia dos capítulos</h2>" +
+      '<p class="sub">' + (p.capitulos || []).length + " capítulos · " + totalFrases + " frases · ≈ " +
+      fmtDuracao(totalFrases * 0.07) + " de narração.</p>" +
+      '<div class="previa-capitulos">' + (p.capitulos || []).map(function (c, i) {
+        return '<div class="capitulo-item"><span class="num">' + (i + 1) + '</span><span class="info"><b>' +
+          esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + " frases</span></span></div>";
+      }).join("") + "</div>" +
+      '<div class="acoes-linha" style="margin-top:18px; justify-content:flex-end">' +
+      '<button type="button" class="btn btn-texto" id="imp-cancelar">Cancelar</button>' +
+      '<button type="button" class="btn btn-primario btn-grande" id="imp-confirmar">' +
+      icone("check") + " Confirmar e salvar</button></div></section>";
+
+    $$("[data-candidato]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var i = Number(b.dataset.candidato), c = cands[i];
+        importacao.escolhido = i;
+        $$("[data-candidato]", main).forEach(function (x) {
+          x.setAttribute("aria-checked", String(x === b));
+        });
+        if (c.titulo) $("#imp-titulo").value = c.titulo;
+        if (c.autor) $("#imp-autor").value = c.autor;
+        if (c.serie) $("#imp-serie").value = c.serie;
+        if (c.numeroSerie) $("#imp-numero").value = c.numeroSerie;
+        if (c.editora) $("#imp-editora").value = c.editora;
+        if (c.ano) $("#imp-ano").value = c.ano;
+        if (c.isbn) $("#imp-isbn").value = c.isbn;
+        if (c.sinopse) $("#imp-sinopse").value = c.sinopse;
+        mostrarPreviaCapaCandidato(c);
+      });
+    });
+    $("#imp-cancelar").addEventListener("click", function () {
+      limparImportacao(); navegar("biblioteca");
+    });
+    $("#imp-confirmar").addEventListener("click", salvarImportacao);
+  }
+  function limparImportacao() {
+    if (importacao && importacao.urlsRevogar) {
+      importacao.urlsRevogar.forEach(function (u) {
+        try { URL.revokeObjectURL(u); } catch (e) {}
+      });
+    }
+    importacao = null;
+  }
+  /* Prévia da capa só após selecionar: baixa via downloadCover
+     (host conhecido, tipo/tamanho/magic bytes) e mostra o blob local.
+     Falhou ou host fora da lista: capa do arquivo/placeholder, nunca
+     a URL remota. */
+  async function mostrarPreviaCapaCandidato(c) {
+    var alvo = $("#imp-capa-preview");
+    if (!alvo || !importacao) return;
+    var fonte = c && (c.capaUrl || c.capa || c.thumbnail || "");
+    importacao.capaPreview = null;
+    if (!fonte) {
+      alvo.innerHTML = '<p class="sub">Este resultado não traz capa; fica a capa do arquivo (se houver).</p>';
+      return;
+    }
+    if (!podeBuscarMetadados()) {
+      alvo.innerHTML = '<p class="sub">Capa não baixada agora (ajuste \u201csó no Wi-Fi\u201d); ' +
+        'fica a capa do arquivo ou o placeholder.</p>';
+      return;
+    }
+    alvo.innerHTML = '<p class="sub">Baixando a capa para você conferir\u2026</p>';
+    var blob = null;
+    try { blob = Metadata && Metadata.downloadCover ? await Metadata.downloadCover(fonte) : null; }
+    catch (e) { blob = null; }
+    if (!importacao || !$("#imp-capa-preview")) return;
+    if (!blob) {
+      alvo.innerHTML = '<p class="sub">A capa deste resultado não baixou; fica a capa do arquivo ' +
+        'ou o placeholder — nenhum link remoto é guardado.</p>';
+      return;
+    }
+    var url = URL.createObjectURL(blob);
+    importacao.urlsRevogar.push(url);
+    importacao.capaPreview = { fonte: fonte, blob: blob };
+    alvo.innerHTML = '<span class="capa capa-preview-img"><img src="' + esc(url) +
+      '" alt="Capa do resultado escolhido"></span>' +
+      '<p class="sub">Capa baixada e guardada no aparelho ao salvar.</p>';
+  }
+  async function salvarImportacao() {
+    var p = importacao.parsed;
+    var btn = $("#imp-confirmar");
+    btn.disabled = true; btn.textContent = "Salvando…";
+    try {
+      var capaBlob = p.capaBlob || null;
+      var escolhido = importacao.candidatos[importacao.escolhido];
+      var capaUrlCand = escolhido && (escolhido.capaUrl || escolhido.capa || escolhido.thumbnail);
+      if (importacao.capaPreview && importacao.capaPreview.fonte === capaUrlCand) {
+        capaBlob = importacao.capaPreview.blob;
+      } else if (capaUrlCand && Metadata && Metadata.downloadCover && podeBuscarMetadados()) {
+        try { capaBlob = (await Metadata.downloadCover(capaUrlCand)) || capaBlob; }
+        catch (e) { /* mantém a do arquivo; nunca salva a URL remota */ }
+      }
+      var totalFrases = (p.capitulos || []).reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
+      var livro = {
+        titulo: $("#imp-titulo").value.trim() || p.titulo || "Sem título",
+        autor: $("#imp-autor").value.trim(),
+        isbn: $("#imp-isbn").value.trim(),
+        sinopse: $("#imp-sinopse").value.trim(),
+        serie: $("#imp-serie").value.trim(),
+        numeroSerie: $("#imp-numero").value.trim(),
+        editora: $("#imp-editora").value.trim(),
+        ano: $("#imp-ano").value.trim(),
+        paginas: p.paginas || null,
+        formato: p.formato || "",
+        capaBlob: capaBlob,
+        capaUrl: null, // sem hotlink: capa é blob local ou placeholder
+        status: statusParaSalvar($("#imp-status").value),
+        colecao: $("#imp-colecao").value.trim(),
+        velocidade: Number(settings.velocidadePadrao) || 1,
+        totalCapitulos: (p.capitulos || []).length,
+        totalFrases: totalFrases,
+        duracaoMinutos: Math.round(totalFrases * 0.07),
+        duracaoEstimadaMs: Math.round(totalFrases * 4200),
+        capituloAtual: 0, fraseAtual: 0,
+        adicionadoEm: Date.now(), ultimoPlay: null
+      };
+      await DB.putBook(livro); // preenche livro.id (automático)
+      await DB.putChapters(livro.id, p.capitulos || []);
+      limparImportacao();
+      await recarregarLivros();
+      toast("“" + livro.titulo + "” entrou na biblioteca.");
+      navegar("detalhe", livro.id);
+    } catch (e) {
+      btn.disabled = false; btn.innerHTML = icone("check") + " Confirmar e salvar";
+      toast("Não consegui salvar. O armazenamento do navegador pode estar cheio.");
+    }
+  }
+
+  /* ---------------- vozes ---------------- */
+  async function obterVozes() {
+    if (vozesCache) return vozesCache;
+    try {
+      vozesCache = (Voices && (await (Voices.ready ? Voices.ready() : Voices.list()))) || [];
+    }
+    catch (e) { vozesCache = []; }
+    return vozesCache;
+  }
+  function vozId(v) { return v.id || v.voiceURI || v.nome || v.name || ""; }
+  function vozNome(v) { return v.nome || v.name || "Voz do navegador"; }
+  async function renderVozes(main) {
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>Escolha como quer ouvir.</p></div>' +
+      '<p class="aviso">' + icone("shield") +
+      "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
+      "Voz <b>online</b> pode enviar o texto ao fornecedor da voz e só funciona se você permitir abaixo.</p>" +
+      '<section class="cartao" aria-label="Privacidade da voz">' +
+      linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
+        "Envia o texto narrado ao fornecedor da voz quando a voz escolhida é online. " +
+        "Desligado, só vozes locais do aparelho são usadas.") + "</section>" +
+      '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
+      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
+      '<section style="margin-top:26px" aria-label="Vozes futuras"><h2 style="margin-bottom:12px">Em breve</h2>' +
+      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("record_voice_over") + "</span>" +
+      '<span class="info"><b>Voz criada</b><span>Personalizada no VoiceStudio — entra quando houver um computador ' +
+      "para gerar o áudio. Por enquanto, a voz leve narra tudo.</span></span>" +
+      '<span class="selo-futuro">Futuro</span></div>' +
+      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("mic") + "</span>" +
+      '<span class="info"><b>Minha voz</b><span>Clonagem da sua própria voz, só com o seu consentimento ' +
+      "explícito e gravado por você. Ainda não está ativa.</span></span>" +
+      '<span class="selo-futuro">Futuro</span></div>' +
+      '<p class="aviso">' + icone("shield") +
+      "Seu consentimento é necessário para gravar e usar a sua voz — nada é clonado sem você pedir e aprovar.</p></section>";
+    $$("[data-setting-switch]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var chave = b.dataset.settingSwitch;
+        definirSetting(chave, !settings[chave]);
+        renderVozes(main);
+      });
+    });
+    var vozes = await obterVozes();
+    if (vista !== "vozes") return;
+    var alvo = $("#lista-vozes");
+    if (!vozes.length) {
+      alvo.innerHTML = '<div class="vazio">' + icone("volume_up") + "<h2>Nenhuma voz encontrada</h2>" +
+        "<p>Este navegador não ofereceu vozes de narração. Tente o Chrome/Edge ou instale uma voz em português no aparelho.</p></div>";
+      return;
+    }
+    var disponiveis = vozes.filter(function (v) { return v.tipo !== "futura"; });
+    var atual = String(settings.vozPadrao || "");
+    if (!disponiveis.length) {
+      alvo.innerHTML = '<div class="vazio">' + icone("volume_up") + "<h2>Nenhuma voz em português</h2>" +
+        "<p>Este navegador não ofereceu voz pt-BR. Instale uma voz em português no aparelho ou tente o Chrome/Edge.</p></div>";
+      return;
+    }
+    var nenhumaUtilizavel = disponiveis.every(function (v) { return v.disponivel === false; });
+    alvo.innerHTML =
+      (nenhumaUtilizavel
+        ? '<p class="aviso">' + icone("warning") +
+          "Nenhuma voz utilizável agora: instale uma voz pt-BR local do aparelho " +
+          "ou ative \u201cPermitir voz online\u201d acima, sabendo que o texto narrado " +
+          "pode ir ao fornecedor da voz.</p>"
+        : "") +
+      disponiveis.map(function (v) {
+      var id = vozId(v);
+      // Rótulo fiel à voz que seria usada: online só se online, local
+      // só se local; sem voz utilizável, nenhum dos dois (nunca um
+      // selo "Local" mentindo para a voz padrão/indisponível).
+      var rotuloLocal = v.online ? "Online" : v.local ? "Local" : "Indisponível";
+      var detalhe = [rotuloLocal, v.idioma || v.lang || "", v.genero || "",
+        v.padrao ? "Padrão" : "", v.motivo || ""].filter(Boolean).join(" · ");
+      return '<div class="voz-item" role="radio" tabindex="0" aria-checked="' + (atual === String(id)) +
+        '" data-voz="' + esc(id) + '"><span class="voz-icone">' + icone("graphic_eq") + "</span>" +
+        '<span class="info"><b>' + esc(vozNome(v)) + "</b><span>" + esc(detalhe || "Voz do navegador") + "</span></span>" +
+        '<span class="selo-futuro">' + rotuloLocal + "</span>" +
+        (atual === String(id) && v.disponivel !== false ? '<span class="selo-futuro">Em uso</span>' : "") +
+        '<button type="button" class="btn btn-tonal" data-testar-voz="' + esc(id) + '" aria-label="Ouvir prévia de ' +
+        esc(vozNome(v)) + '">' + icone("play_arrow") + " Ouvir</button></div>";
+    }).join("");
+    $$("[data-voz]", alvo).forEach(function (item) {
+      function escolher() {
+        var v = disponiveis.filter(function (x) { return String(vozId(x)) === item.dataset.voz; })[0];
+        if (v && v.disponivel === false) {
+          toast(v.online
+            ? "Voz online desligada. Ative \u201cPermitir voz online\u201d só se concordar em enviar o texto narrado ao fornecedor."
+            : "Essa voz não está utilizável neste aparelho.");
+          return;
+        }
+        definirSetting("vozPadrao", item.dataset.voz);
+        toast("Voz escolhida para a narração.");
+        renderVozes(main);
+      }
+      item.addEventListener("click", function (e) {
+        if (e.target.closest("[data-testar-voz]")) return;
+        escolher();
+      });
+      item.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); escolher(); }
+      });
+    });
+    $$("[data-testar-voz]", alvo).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var estavaTocando = Player && Player.state && Player.state.tocando;
+        var ok = Voices && Voices.preview ? Voices.preview(b.dataset.testarVoz) : false;
+        if (!ok) toast("Prévia indisponível: voz online sem permissão ou sem voz em português local.");
+        else if (estavaTocando) toast("Narração pausada para você ouvir a prévia.");
+      });
+    });
+  }
+
+  /* ---------------- ajustes completos ---------------- */
+  function linhaInterruptor(chave, rotulo, descricao) {
+    return '<div class="linha-config"><div class="texto"><div class="rotulo">' + rotulo + "</div>" +
+      (descricao ? '<div class="descricao">' + descricao + "</div>" : "") + "</div>" +
+      '<button type="button" class="interruptor" role="switch" aria-checked="' + !!settings[chave] +
+      '" aria-label="' + rotulo + '" data-setting-switch="' + chave + '"></button></div>';
+  }
+  function linhaSelect(chave, rotulo, descricao, opcoes) {
+    var atual = String(settings[chave] == null ? "" : settings[chave]);
+    return '<div class="linha-config"><div class="texto"><div class="rotulo">' + rotulo + "</div>" +
+      (descricao ? '<div class="descricao">' + descricao + "</div>" : "") + "</div>" +
+      '<select class="select-inline" data-setting-select="' + chave + '" aria-label="' + rotulo + '">' +
+      opcoes.map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (atual === String(o[0]) ? " selected" : "") + ">" + esc(o[1]) + "</option>";
+      }).join("") + "</select></div>";
+  }
+  function linhaSlider(chave, rotulo, descricao, min, max, passo, formato) {
+    var valor = Number(settings[chave]);
+    if (!isFinite(valor)) valor = min;
+    return '<div class="linha-config"><div class="texto"><div class="rotulo">' + rotulo + "</div>" +
+      (descricao ? '<div class="descricao">' + descricao + "</div>" : "") +
+      '<input type="range" min="' + min + '" max="' + max + '" step="' + passo + '" value="' + valor +
+      '" data-setting-slider="' + chave + '" data-formato="' + formato + '" aria-label="' + rotulo + '"></div>' +
+      '<span class="valor-slider" data-valor-de="' + chave + '">' + formatarValor(valor, formato) + "</span></div>";
+  }
+  function formatarValor(v, formato) {
+    if (formato === "segundos") return v + "s";
+    if (formato === "vezes") return String(v).replace(".", ",") + "×";
+    if (formato === "minutos") return v === 0 ? "Desligado" : v === -1 ? "Fim do capítulo" : v + " min";
+    if (formato === "porcento") return Math.round(v) + "%";
+    if (formato === "porcento01") return Math.round(v * 100) + "%";
+    if (formato === "px") return v + "px";
+    return String(v);
+  }
+  function secaoAjustes(titulo, iconeNome, corpo) {
+    return '<section class="cartao"><h2>' + icone(iconeNome) + " " + titulo + "</h2>" + corpo + "</section>";
+  }
+  async function renderAjustes(main) {
+    var c = conta();
+    var totalMarcadores = 0;
+    // estatísticas discretas: só contagens locais
+    var concluidos = livros.filter(function (l) { return statusLivro(l) === "concluido"; }).length;
+    var ouvindo = livros.filter(function (l) { return statusLivro(l) === "ouvindo"; }).length;
+    var totalCapitulos = livros.reduce(function (s, l) { return s + (l.totalCapitulos || 0); }, 0);
+
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1>Ajustes</h1><p>Tudo aplicado na hora e guardado neste navegador.</p></div>' +
+      '<div class="ajustes-grade">' +
+
+      secaoAjustes("Aparência", "dark_mode",
+        linhaSelect("tema", "Tema", "Claro, escuro ou o do aparelho.",
+          [["SISTEMA", "Do aparelho"], ["CLARO", "Claro"], ["ESCURO", "Escuro"]]) +
+        linhaInterruptor("corDaCapa", "Cor da capa no site todo",
+          "Enquanto um livro toca, o site inteiro muda para a cor da capa. Parou, volta ao índigo/violeta.") +
+        linhaInterruptor("capaTelaCheia", "Capa em tela cheia no player",
+          "A capa vira o fundo do player, com desfoque e véu de contraste.") +
+        linhaSlider("desfoque", "Desfoque da capa", "Quanto desfocar o fundo do player.", 0, 1, 0.01, "porcento01") +
+        linhaSelect("tamanhoCards", "Tamanho dos cards", "",
+          [[0, "Compacto"], [1, "Normal"], [2, "Grande"]]) +
+        linhaSlider("fonte", "Tamanho da fonte", "Escala do texto da interface.", 0.85, 1.3, 0.05, "porcento01") +
+        linhaInterruptor("animacoes", "Animações expressivas", "Quique nos botões, entrada das listas, do player e dos avisos. Desligado, tudo aparece sem animação.")) +
+
+      secaoAjustes("Player", "play_arrow",
+        linhaSlider("passoVoltar", "Passo para voltar", "Segundos do botão de voltar (número aparece no botão).", 5, 60, 5, "segundos") +
+        linhaSlider("passoAvancar", "Passo para avançar", "Segundos do botão de avançar.", 5, 60, 5, "segundos") +
+        linhaSelect("velocidadePadrao", "Velocidade padrão", "Para livros novos e sem velocidade própria.",
+          [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2].map(function (v) {
+            return [v, String(v).replace(".", ",") + "×"];
+          })) +
+        linhaSelect("sonoPadrao", "Timer de sono padrão", "Aplicado ao começar a ouvir.",
+          [[0, "Desligado"], [5, "5 min"], [10, "10 min"], [15, "15 min"], [30, "30 min"], [45, "45 min"], [60, "60 min"], [-1, "Fim do capítulo"]]) +
+        linhaInterruptor("sonoFade", "Fade no timer de sono", "O volume baixa aos poucos antes de pausar.") +
+        linhaInterruptor("retomarAoAbrir", "Retomar de onde parou", "Voltar à frase exata ao abrir o livro de novo.") +
+        linhaInterruptor("modoCarro", "Modo carro", "Botões gigantes no player, para tocar sem olhar.")) +
+
+      secaoAjustes("Voz", "record_voice_over",
+        '<div class="linha-config"><div class="texto"><div class="rotulo">Voz da narração</div>' +
+        '<div class="descricao" id="ajuste-voz-atual">Voz leve do navegador.</div></div>' +
+        '<button type="button" class="btn btn-tonal" data-nav="vozes">Escolher</button></div>' +
+        linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo.", 0.5, 1.5, 0.05, "vezes") +
+        linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
+        linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
+          "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
+          "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
+        '<p class="aviso">' + icone("info") +
+        "Voz criada (VoiceStudio) e “minha voz” chegam numa fase futura — a segunda, só com o seu consentimento.</p>") +
+
+      secaoAjustes("Biblioteca", "library_books",
+        [["mostrarContinuar", "Prateleira “Continuar ouvindo”"], ["mostrarQuero", "Prateleira “Quero ouvir”"],
+         ["mostrarRecentes", "Prateleira “Recentes”"], ["mostrarSeries", "Prateleiras de séries"],
+         ["mostrarColecoes", "Prateleiras de coleções"], ["mostrarSoTexto", "Prateleira “Só texto”"]]
+        .map(function (p) {
+          return '<div class="linha-config"><div class="texto"><div class="rotulo">' + p[1] + "</div></div>" +
+            '<button type="button" class="interruptor" role="switch" aria-checked="' + (settings[p[0]] !== false) +
+            '" aria-label="' + p[1] + '" data-setting-switch="' + p[0] + '"></button></div>';
+        }).join("") +
+        linhaSelect("ordenacao", "Ordenação", "Ordem dos livros nas prateleiras e na busca.",
+          [["RECENTES", "Mais recentes"], ["TITULO", "Título (A–Z)"], ["AUTOR", "Autor (A–Z)"], ["PROGRESSO", "Progresso"]]) +
+        linhaInterruptor("mostrarProgresso", "Mostrar progresso", "Barra de progresso nos cards.") +
+        linhaInterruptor("mostrarRestante", "Mostrar tempo restante", "“Faltam 2h 15min” nos cards.")) +
+
+      secaoAjustes("Geração e download", "storage",
+        linhaSlider("capitulosFrente", "Capítulos à frente", "Quantos capítulos preparar além do atual (geração por demanda).", 0, 10, 1, "numero") +
+        linhaInterruptor("metadadosSoWifi", "Metadados só no Wi-Fi",
+          "Quando o navegador informa que a conexão é de celular, a busca de capa/dados espera. " +
+          "Limite honesto: muitos navegadores não informam o tipo de conexão; nesses casos não dá " +
+          "para distinguir Wi-Fi de celular e a busca pode acontecer.") +
+        '<p class="aviso">' + icone("cloud_off") +
+        "Guardar o áudio no Google Drive (pasta própria do app) é da Fase 2. Por ora, tudo fica neste navegador.</p>") +
+
+      secaoAjustes("Leitura acompanhada", "menu_book",
+        linhaInterruptor("destaqueFrase", "Destacar a frase atual", "A frase narrada fica destacada e a tela rola junto.") +
+        linhaSlider("fonteLeitura", "Tamanho da leitura", "Tamanho do texto acompanhado.", 14, 24, 1, "px") +
+        linhaInterruptor("sepia", "Fundo sépia", "Papel amarelado no texto acompanhado.")) +
+
+      secaoAjustes("Acessibilidade", "touch_app",
+        linhaInterruptor("alvosGrandes", "Botões maiores", "Alvos de toque ampliados em todo o site.") +
+        linhaInterruptor("altoContraste", "Alto contraste", "Texto e bordas mais fortes.") +
+        linhaInterruptor("reduzirAnimacoes", "Reduzir animações", "Desliga quiques e transições.")) +
+
+      secaoAjustes("Conta", "person",
+        '<div class="linha-config"><div class="texto"><div class="rotulo">' +
+        esc(c.nome || (c.teste ? "Modo de teste" : "Conta")) + "</div>" +
+        '<div class="descricao">' + esc(c.email || (c.teste
+          ? "Sem login Google configurado — seus dados ficam só neste navegador."
+          : "Login Google ativo.")) + "</div></div>" +
+        (fotoSegura(c.foto) ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer" style="width:52px;height:52px;border-radius:50%;object-fit:cover">' : "") +
+        "</div>" +
+        '<p class="aviso">' + icone("cloud_off") +
+        "Google Drive (pasta própria do app, com o áudio guardado lá) chega na Fase 2.</p>" +
+        '<div class="acoes-linha"><button type="button" class="btn btn-contorno" id="btn-sair">' +
+        icone("logout") + " Sair</button></div>") +
+
+      secaoAjustes("Backup", "backup",
+        '<p class="sub">Exporte a biblioteca (livros, capítulos, marcadores e ajustes — sem os dados da conta) num arquivo JSON e importe de volta quando quiser.</p>' +
+        '<p class="aviso">' + icone("warning") +
+        "O backup contém o texto completo dos seus livros, sem criptografia — guarde o arquivo num lugar seguro. " +
+        "Importar restaura os ajustes (mantendo a conta atual) e adiciona os livros: importar o mesmo backup " +
+        "de novo duplica os livros. As estatísticas mesclam pelo maior valor de cada dia, sem dobrar.</p>" +
+        '<div class="acoes-linha">' +
+        '<button type="button" class="btn btn-tonal" id="btn-exportar">' + icone("download") + " Exportar backup</button>" +
+        '<button type="button" class="btn btn-tonal" id="btn-importar-backup">' + icone("restore") + " Importar backup</button></div>") +
+
+      secaoAjustes("Estatísticas", "bar_chart",
+        '<div class="estatisticas">' +
+        '<div class="estatistica"><b>' + livros.length + "</b><span>livros</span></div>" +
+        '<div class="estatistica"><b>' + ouvindo + "</b><span>ouvindo</span></div>" +
+        '<div class="estatistica"><b>' + concluidos + "</b><span>concluídos</span></div>" +
+        '<div class="estatistica"><b>' + totalCapitulos + "</b><span>capítulos</span></div>" +
+        '<div class="estatistica"><b id="stat-hoje">…</b><span>ouvidas hoje</span></div>' +
+        '<div class="estatistica"><b id="stat-semana">…</b><span>ouvidas em 7 dias</span></div>' +
+        '<div class="estatistica"><b id="stat-total">…</b><span>ouvidas no total</span></div></div>' +
+        '<p class="sub" style="margin-top:12px">Tempo real de narração, contado neste aparelho — nada sai daqui. ' +
+        'A duração de cada livro continua sendo uma estimativa (≈).</p>') +
+
+      secaoAjustes("Sobre", "info",
+        '<p class="sub">Audiolivros — biblioteca pessoal e privada, igual ao app Android. ' +
+        "Importe EPUB/PDF, confirme os metadados antes de salvar e ouça com a voz leve do navegador. " +
+        "Voz criada, sua voz (com consentimento) e Drive vêm nas próximas fases.</p>" +
+        '<p class="sub">Custo: R$ 0 — hospedagem estática e APIs gratuitas de metadados ' +
+        "(BrasilAPI e Open Library; ao importar, só título, autor ou ISBN saem para a busca automática de metadados — a confirmação é para salvar).</p>" +
+        '<p class="sub">Privacidade: livros e ajustes ficam neste navegador. Fontes/ícones e o login ' +
+        "vêm do Google, o leitor de PDF vem da CDN jsDelivr e as capas dos hosts das bases de livros — " +
+        "esses serviços veem o IP e o navegador de quem acessa, como em qualquer site. " +
+        "A voz padrão é local; voz online só com a sua permissão (pode enviar o texto narrado ao fornecedor).</p>") +
+      "</div>";
+
+    // ligações
+    $$("[data-setting-switch]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var chave = b.dataset.settingSwitch;
+        var novo = !settings[chave];
+        b.setAttribute("aria-checked", String(novo));
+        definirSetting(chave, novo);
+        if (chave === "corDaCapa" && novo && Player && Player.state && Player.state.tocando)
+          aplicarCorCapa(Player.state.capaUrl);
+      });
+    });
+    $$("[data-setting-select]", main).forEach(function (s) {
+      s.addEventListener("change", function () {
+        var chave = s.dataset.settingSelect;
+        var valor = s.value;
+        if (chave === "velocidadePadrao" || chave === "sonoPadrao" || chave === "tamanhoCards") valor = Number(valor);
+        definirSetting(chave, valor);
+        if (chave === "sonoPadrao" && Player) Player.setSleep(valor === 0 ? null : valor);
+      });
+    });
+    $$("[data-setting-slider]", main).forEach(function (r) {
+      r.addEventListener("input", function () {
+        var chave = r.dataset.settingSlider, valor = Number(r.value);
+        var rotulo = $('[data-valor-de="' + chave + '"]', main);
+        if (rotulo) rotulo.textContent = formatarValor(valor, r.dataset.formato);
+        definirSetting(chave, valor);
+        if (chave === "desfoque") sincronizarDesfoquePlayer();
+      });
+    });
+    $("#btn-sair").addEventListener("click", sair);
+    $("#btn-exportar").addEventListener("click", exportarBackup);
+    $("#btn-importar-backup").addEventListener("click", function () { $("#input-backup").click(); });
+    if (DB && DB.listeningSecondsSince) {
+      var fmtSeg = function (seg) {
+        seg = Math.round(Number(seg) || 0);
+        if (seg < 60) return seg + "s";
+        return fmtDuracao(seg / 60) || "0 min";
+      };
+      var hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+      var semana = new Date(hoje); semana.setDate(semana.getDate() - 6);
+      Promise.all([
+        DB.listeningSecondsSince(hoje),
+        DB.listeningSecondsSince(semana),
+        DB.listeningSecondsSince("2000-01-01")
+      ]).then(function (vals) {
+        var a = $("#stat-hoje"), b = $("#stat-semana"), cEl = $("#stat-total");
+        if (a) a.textContent = fmtSeg(vals[0]);
+        if (b) b.textContent = fmtSeg(vals[1]);
+        if (cEl) cEl.textContent = fmtSeg(vals[2]);
+      }).catch(function () {});
+    }
+    obterVozes().then(function (vozes) {
+      var el = $("#ajuste-voz-atual");
+      if (!el) return;
+      var v = vozes.filter(function (x) { return String(vozId(x)) === String(settings.vozPadrao || ""); })[0];
+      el.textContent = v
+        ? vozNome(v) + " · " + (v.online ? "Online" : v.local ? "Local" : "Indisponível")
+        : "Voz leve do navegador (padrão em português, se houver).";
+    });
+  }
+  async function exportarBackup() {
+    try {
+      var json = await DB.exportJson();
+      var texto = typeof json === "string" ? json : JSON.stringify(json, null, 2);
+      var blob = new Blob([texto], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "audiolivros-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      toast("Backup exportado.");
+    } catch (e) { toast("Não consegui exportar o backup."); }
+  }
+  function importarBackup(file) {
+    abrirDialogo("<h2>Importar backup?</h2>" +
+      "<p>Os livros do arquivo serão <b>adicionados</b> à biblioteca — importar o mesmo backup " +
+      "de novo duplica os livros. Os ajustes do backup são restaurados (a conta atual é mantida) " +
+      "e as estatísticas mesclam pelo maior valor de cada dia.</p>" +
+      "<p>O arquivo de backup contém o texto completo dos livros, sem criptografia.</p>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-primario" id="dlg-importar-backup">' +
+      icone("restore") + " Importar</button></div>");
+    $("#dlg-importar-backup").addEventListener("click", async function () {
+      fecharDialogo();
+      try {
+        var texto = await file.text();
+        var json = texto;
+        try { json = JSON.parse(texto); } catch (e) { /* data.js pode aceitar string */ }
+        var qtd = await DB.importJson(json);
+        carregarSettings(); aplicarSettings(); atualizarAvatar();
+        vozesCache = null;
+        await recarregarLivros();
+        toast("Backup importado: " + qtd + (qtd === 1 ? " livro adicionado." : " livros adicionados."));
+        navegar("biblioteca");
+      } catch (e) { toast("Arquivo de backup inválido."); }
+    });
+  }
+
+  /* ---------------- diálogo genérico ---------------- */
+  function abrirDialogo(html) {
+    var d = $("#dialogo");
+    $("#dialogo-corpo").innerHTML = html;
+    $$("[data-fechar]", d).forEach(function (b) {
+      b.addEventListener("click", fecharDialogo);
+    });
+    if (!d.open) d.showModal();
+  }
+  function fecharDialogo() {
+    var d = $("#dialogo");
+    if (d.open) d.close();
+  }
+
+  /* ---------------- player ---------------- */
+  function estadoPlayer() { return (Player && Player.state) || {}; }
+  async function tocarLivro(livro, capitulo, frase) {
+    if (!Player) { toast("Player indisponível neste navegador."); return; }
+    var pos = posicaoLivro(livro);
+    var cap = capitulo != null ? capitulo : (settings.retomarAoAbrir === false ? 0 : pos.capitulo);
+    var fra = frase != null ? frase : (settings.retomarAoAbrir === false ? 0 : pos.frase);
+    if (statusLivro(livro) !== "concluido") livro.status = "OUVINDO";
+    livro.ultimoPlay = Date.now();
+    try { await DB.putBook(livro); } catch (e) { /* segue tocando */ }
+    capitulosPlayer = null;
+    var tocando = Player.play(livro, cap, fra);
+    if (tocando && tocando.then) {
+      tocando.then(function (ok) {
+        if (!ok) return;
+        if (livro.velocidade) Player.setSpeed(Number(livro.velocidade));
+        else if (settings.velocidadePadrao) Player.setSpeed(Number(settings.velocidadePadrao));
+      }).catch(function (e) {
+        toast(e && e.message ? e.message : "Não consegui começar a narração.");
+      });
+    }
+    // sonoPadrao = 0 desliga um timer anterior ao começar a ouvir.
+    var sono = Number(settings.sonoPadrao);
+    Player.setSleep(sono === 0 || !isFinite(sono) ? null : sono);
+    abrirPlayer();
+  }
+  function abrirPlayer() {
+    playerAberto = true;
+    renderPlayer();
+    $("#player").hidden = false;
+    document.body.style.overflow = "hidden";
+    var fechar = $("#player-fechar");
+    if (fechar) fechar.focus();
+  }
+  function fecharPlayer() {
+    playerAberto = false;
+    $("#player").hidden = true;
+    document.body.style.overflow = "";
+  }
+  function sincronizarDesfoquePlayer() {
+    var slider = $("#player-desfoque");
+    if (slider) slider.value = Math.round((Number(settings.desfoque) || 0) * 100);
+  }
+  function livroTocando() {
+    var st = estadoPlayer();
+    return st.bookId != null ? livroPorId(st.bookId) : null;
+  }
+  function renderPlayer() {
+    var st = estadoPlayer(), l = livroTocando();
+    var el = $("#player");
+    if (!st.bookId && !l) { fecharPlayer(); return; }
+    var capa = st.capaUrl || capaUrl(l);
+    var titulo = st.titulo || (l && l.titulo) || "Sem título";
+    var autor = st.autor || (l && l.autor) || "";
+    var total = st.totalFrases || 0, frase = st.frase || 0;
+    var passoV = Number(settings.passoVoltar) || 15, passoA = Number(settings.passoAvancar) || 15;
+    var velocidade = Number(st.velocidade || settings.velocidadePadrao || 1);
+    var sonoAtivo = st.sonoFimCapitulo || (st.sonoRestanteMs != null && st.sonoRestanteMs > 0);
+    var desfoqueValor = Math.round((Number(settings.desfoque) || 0) * 100);
+    el.dataset.semCapa = capa && settings.capaTelaCheia !== false ? "0" : "1";
+    el.innerHTML =
+      '<div class="player-fundo" aria-hidden="true"></div>' +
+      '<div class="player-veu" aria-hidden="true"></div>' +
+      '<div class="player-conteudo">' +
+      '<div class="player-topo"><button type="button" class="btn-icone" id="player-fechar" aria-label="Minimizar player">' +
+      icone("expand_more") + '</button><span class="rotulo">Tocando agora</span>' +
+      '<button type="button" class="btn-icone" id="player-detalhe" aria-label="Ver detalhes do livro">' +
+      icone("info") + "</button></div>" +
+      '<div class="player-capa">' + capaHtml(l || { titulo: titulo, capaUrl: capa }) + "</div>" +
+      '<div class="player-titulo"><h1>' + esc(titulo) + "</h1><p>" + esc(autor) + "</p></div>" +
+      '<span class="player-capitulo">' + icone("menu_book") +
+      esc(st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1)) + "</span>" +
+      '<div class="player-progresso"><input type="range" id="player-frase" min="0" max="' +
+      Math.max(0, total - 1) + '" step="1" value="' + frase + '" aria-label="Posição no capítulo (frase)">' +
+      '<div class="player-tempos"><span>Frase ' + (total ? frase + 1 : 0) + " de " + total + "</span>" +
+      "<span>≈ " + fmtDuracao(Math.max(0, total - frase) * 0.07 / velocidade) + " restantes</span></div></div>" +
+      '<div class="player-controles">' +
+      '<button type="button" class="passo-btn" id="player-voltar" aria-label="Voltar ' + passoV + ' segundos">' +
+      icone("replay") + "<b>" + passoV + "</b></button>" +
+      '<button type="button" class="play-gigante" id="player-play" aria-label="' +
+      (st.tocando ? "Pausar" : "Tocar") + '">' + icone(st.tocando ? "pause" : "play_arrow", "fill") + "</button>" +
+      '<button type="button" class="passo-btn" id="player-avancar" aria-label="Avançar ' + passoA + ' segundos">' +
+      icone("replay") + "<b>" + passoA + "</b></button></div>" +
+      '<div class="player-acoes">' +
+      '<button type="button" class="player-chip" id="player-velocidade">' + icone("speed") +
+      String(velocidade).replace(".", ",") + "×</button>" +
+      '<button type="button" class="player-chip' + (sonoAtivo ? " ativo" : "") + '" id="player-sono">' +
+      icone("bedtime") + " Sono" +
+      (st.sonoFimCapitulo ? " · fim do capítulo"
+        : st.sonoRestanteMs ? " · " + Math.ceil(st.sonoRestanteMs / 60000) + " min" : "") + "</button>" +
+      '<button type="button" class="player-chip" id="player-marcar">' + icone("bookmark_add") + " Marcar</button>" +
+      '<button type="button" class="player-chip" id="player-cap-ant" aria-label="Capítulo anterior">' +
+      icone("skip_previous") + "</button>" +
+      '<button type="button" class="player-chip" id="player-cap-prox" aria-label="Próximo capítulo">' +
+      icone("skip_next") + "</button></div>" +
+      '<section class="acompanhar" aria-label="Acompanhar leitura"><div class="acompanhar-cabeca">' +
+      icone("menu_book") + " Acompanhar leitura</div>" +
+      '<div class="acompanhar-texto" id="acompanhar-texto"><p>Carregando o texto do capítulo…</p></div></section>' +
+      '<label class="desfoque-linha">' + icone("tune") + " Desfoque" +
+      '<input type="range" id="player-desfoque" min="0" max="100" step="1" value="' + desfoqueValor +
+      '" aria-label="Desfoque da capa de fundo"></label>' +
+      "</div>";
+    // Fundo da capa: URL validada e aplicada via propriedade (sem
+    // interpolar em CSS — backup adulterado não injeta estilo).
+    var fundo = $(".player-fundo", el);
+    var capaSegura = capa && settings.capaTelaCheia !== false ? urlCapaSegura(capa) : null;
+    if (fundo && capaSegura) {
+      fundo.style.backgroundImage =
+        'url("' + capaSegura.replace(/["\\\n\r]/g, "") + '")';
+    }
+    // avançar usa o ícone espelhado
+    var av = $("#player-avancar .msr");
+    if (av) av.style.transform = "scaleX(-1)";
+
+    $("#player-fechar").addEventListener("click", fecharPlayer);
+    $("#player-detalhe").addEventListener("click", function () {
+      fecharPlayer();
+      if (st.bookId != null) navegar("detalhe", st.bookId);
+    });
+    $("#player-play").addEventListener("click", function () { Player.toggle(); });
+    $("#player-voltar").addEventListener("click", function () { Player.skip(-passoV); });
+    $("#player-avancar").addEventListener("click", function () { Player.skip(passoA); });
+    $("#player-frase").addEventListener("change", function (e) { Player.seekSentence(Number(e.target.value)); });
+    $("#player-velocidade").addEventListener("click", menuVelocidade);
+    $("#player-sono").addEventListener("click", menuSono);
+    $("#player-marcar").addEventListener("click", dialogoMarcador);
+    $("#player-cap-ant").addEventListener("click", function () { trocarCapitulo(-1); });
+    $("#player-cap-prox").addEventListener("click", function () { trocarCapitulo(1); });
+    $("#player-desfoque").addEventListener("input", function (e) {
+      definirSetting("desfoque", Number(e.target.value) / 100);
+    });
+    renderAcompanhar();
+  }
+  async function trocarCapitulo(delta) {
+    var st = estadoPlayer(), l = livroTocando();
+    if (!l) return;
+    var destino = Math.max(0, (st.capitulo || 0) + delta);
+    var p = Player.play(l, destino, 0);
+    if (p && p.catch) p.catch(function () { toast("Não há capítulo nessa direção."); });
+  }
+  async function renderAcompanhar() {
+    var alvo = $("#acompanhar-texto");
+    if (!alvo) return;
+    var st = estadoPlayer();
+    if (!capitulosPlayer && st.bookId != null && DB) {
+      try { capitulosPlayer = (await DB.getChapters(st.bookId)) || []; }
+      catch (e) { capitulosPlayer = []; }
+    }
+    if (!$("#acompanhar-texto")) return;
+    var cap = capitulosPlayer && capitulosPlayer[st.capitulo || 0];
+    if (!cap || !(cap.frases || []).length) {
+      alvo.innerHTML = "<p>Texto do capítulo indisponível.</p>";
+      return;
+    }
+    alvo.innerHTML = cap.frases.map(function (f, i) {
+      return '<span class="frase' + (i === (st.frase || 0) ? " atual" : "") +
+        '" data-frase="' + i + '" tabindex="0" role="button" aria-label="Ouvir a partir desta frase">' +
+        esc(f) + "</span> ";
+    }).join("");
+    $$("[data-frase]", alvo).forEach(function (el) {
+      el.addEventListener("click", function () { Player.seekSentence(Number(el.dataset.frase)); });
+      el.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); Player.seekSentence(Number(el.dataset.frase)); }
+      });
+    });
+    rolarParaFraseAtual(false);
+  }
+  function rolarParaFraseAtual(suave) {
+    var alvo = $("#acompanhar-texto"), atual = $(".frase.atual", alvo || document);
+    if (!alvo || !atual) return;
+    alvo.scrollTo({
+      top: atual.offsetTop - alvo.clientHeight / 2 + atual.clientHeight,
+      behavior: suave && !settings.reduzirAnimacoes && settings.animacoes !== false ? "smooth" : "auto"
+    });
+  }
+  function atualizarPlayerLeve() {
+    // atualiza só o que muda a cada frase, sem remontar a tela (preserva rolagem/foco)
+    var st = estadoPlayer();
+    var play = $("#player-play");
+    if (play) {
+      play.innerHTML = icone(st.tocando ? "pause" : "play_arrow", "fill");
+      play.setAttribute("aria-label", st.tocando ? "Pausar" : "Tocar");
+    }
+    var slider = $("#player-frase");
+    if (slider && document.activeElement !== slider) {
+      slider.max = Math.max(0, (st.totalFrases || 1) - 1);
+      slider.value = st.frase || 0;
+    }
+    var tempos = $(".player-tempos");
+    if (tempos) {
+      var velocidade = Number(st.velocidade || 1);
+      tempos.innerHTML = "<span>Frase " + ((st.frase || 0) + 1) + " de " + (st.totalFrases || 0) + "</span>" +
+        "<span>≈ " + fmtDuracao(Math.max(0, (st.totalFrases || 0) - (st.frase || 0)) * 0.07 / velocidade) + " restantes</span>";
+    }
+    var capRotulo = $(".player-capitulo");
+    if (capRotulo && st.capituloTitulo)
+      capRotulo.innerHTML = icone("menu_book") + esc(st.capituloTitulo);
+    var vel = $("#player-velocidade");
+    if (vel) vel.innerHTML = icone("speed") + String(Number(st.velocidade || 1)).replace(".", ",") + "×";
+    var sono = $("#player-sono");
+    if (sono) {
+      var ativo = st.sonoFimCapitulo || (st.sonoRestanteMs != null && st.sonoRestanteMs > 0);
+      sono.classList.toggle("ativo", !!ativo);
+      sono.innerHTML = icone("bedtime") + " Sono" +
+        (st.sonoFimCapitulo ? " · fim do capítulo"
+          : st.sonoRestanteMs ? " · " + Math.ceil(st.sonoRestanteMs / 60000) + " min" : "");
+    }
+    // destaque da frase (remonta o texto só se trocou de capítulo)
+    var texto = $("#acompanhar-texto");
+    if (texto) {
+      var frases = $$("[data-frase]", texto);
+      var capAtual = capitulosPlayer && capitulosPlayer[st.capitulo || 0];
+      if (!frases.length || (capAtual && frases.length !== (capAtual.frases || []).length)) {
+        renderAcompanhar();
+      } else {
+        frases.forEach(function (el, i) { el.classList.toggle("atual", i === (st.frase || 0)); });
+        if (settings.destaqueFrase !== false) rolarParaFraseAtual(true);
+      }
+    }
+  }
+  function menuVelocidade() {
+    var atual = Number(estadoPlayer().velocidade || 1);
+    abrirDialogo("<h2>Velocidade</h2><div class=\"menu-opcoes\" role=\"radiogroup\" aria-label=\"Velocidade\">" +
+      [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5].map(function (v) {
+        return '<button type="button" role="radio" aria-checked="' + (Math.abs(atual - v) < 0.01) +
+          '" data-velocidade="' + v + '">' + icone("speed") + String(v).replace(".", ",") + "×</button>";
+      }).join("") + "</div>");
+    $$("[data-velocidade]").forEach(function (b) {
+      b.addEventListener("click", async function () {
+        var v = Number(b.dataset.velocidade);
+        Player.setSpeed(v);
+        var l = livroTocando();
+        if (l) { l.velocidade = v; try { await DB.putBook(l); } catch (e) { /* ok */ } }
+        fecharDialogo();
+      });
+    });
+  }
+  function menuSono() {
+    var st = estadoPlayer();
+    abrirDialogo("<h2>Timer de sono</h2><p>A narração pausa sozinha quando o tempo acabar.</p>" +
+      '<div class="menu-opcoes" role="radiogroup" aria-label="Timer de sono">' +
+      [[0, "Desligado"], [5, "5 minutos"], [10, "10 minutos"], [15, "15 minutos"],
+       [30, "30 minutos"], [45, "45 minutos"], [60, "1 hora"], [-1, "Fim do capítulo"]]
+        .map(function (o) {
+          var marcado = o[0] === -1 ? !!st.sonoFimCapitulo
+            : o[0] === 0 ? !(st.sonoFimCapitulo || st.sonoRestanteMs) : false;
+          return '<button type="button" role="radio" aria-checked="' + marcado +
+            '" data-sono="' + o[0] + '">' + icone("bedtime") + o[1] + "</button>";
+        }).join("") + "</div>");
+    $$("[data-sono]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = Number(b.dataset.sono);
+        Player.setSleep(v === 0 ? null : v);
+        fecharDialogo();
+        toast(v === 0 ? "Timer de sono desligado."
+          : v === -1 ? "Vai pausar no fim do capítulo."
+          : "Vai pausar em " + v + " minutos. Boa noite!");
+      });
+    });
+  }
+  async function dialogoMarcador() {
+    var st = estadoPlayer(), l = livroTocando();
+    if (!l) return;
+    if (!capitulosPlayer) {
+      try { capitulosPlayer = (await DB.getChapters(l.id)) || []; } catch (e) { capitulosPlayer = []; }
+    }
+    var cap = capitulosPlayer[st.capitulo || 0];
+    var trecho = cap && cap.frases ? (cap.frases[st.frase || 0] || "") : "";
+    abrirDialogo("<h2>Marcar este trecho</h2>" +
+      (trecho ? '<p class="trecho" style="font-style:italic">“' + esc(trecho) + '”</p>' : "") +
+      '<label class="campo">Nota (opcional)<input id="marcador-nota" placeholder="Ex.: parte importante"></label>' +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-primario" id="dlg-marcar">' + icone("bookmark_add") + " Marcar</button></div>");
+    $("#marcador-nota").focus();
+    $("#dlg-marcar").addEventListener("click", async function () {
+      await DB.addBookmark({
+        livroId: l.id,
+        capitulo: st.capitulo || 0, frase: st.frase || 0,
+        nota: $("#marcador-nota").value.trim(), trecho: trecho, criadoEm: Date.now()
+      });
+      fecharDialogo();
+      toast("Trecho marcado.");
+    });
+  }
+
+  /* ---------------- mini-player ----------------
+     Não remonta a cada segundo (o timer de sono emite 1x/s): se a
+     estrutura é a mesma, atualiza só progresso/ícone/textos, sem
+     perder foco nem reiniciar animação. */
+  var miniAssinatura = null;
+  function renderMiniPlayer() {
+    var st = estadoPlayer(), el = $("#mini-player");
+    var temLivro = st.bookId != null;
+    document.body.classList.toggle("sem-mini", !temLivro);
+    if (!temLivro) { el.hidden = true; el.innerHTML = ""; miniAssinatura = null; return; }
+    var l = livroTocando();
+    var capa = st.capaUrl || capaUrl(l);
+    var passoV = Number(settings.passoVoltar) || 15, passoA = Number(settings.passoAvancar) || 15;
+    var prog = st.totalFrases ? ((st.frase || 0) + 1) / st.totalFrases : 0;
+    var assinatura = [st.bookId, st.titulo, st.capitulo, st.capituloTitulo,
+      capa || "", passoV, passoA].join("|");
+    if (!el.hidden && miniAssinatura === assinatura && el.firstChild) {
+      var barra = $(".mini-progresso i", el);
+      if (barra) barra.style.width = Math.round(prog * 100) + "%";
+      var play = $("#mini-play", el);
+      if (play) {
+        var rotulo = st.tocando ? "Pausar" : "Tocar";
+        if (play.getAttribute("aria-label") !== rotulo) {
+          play.setAttribute("aria-label", rotulo);
+          play.innerHTML = icone(st.tocando ? "pause" : "play_arrow", "fill");
+        }
+      }
+      var vel = $("#mini-velocidade", el);
+      if (vel) vel.textContent = String(Number(st.velocidade || 1)).replace(".", ",") + "×";
+      var sonoBtn = $("#mini-sono", el);
+      if (sonoBtn) {
+        var sonoTxt = st.sonoRestanteMs ? Math.ceil(st.sonoRestanteMs / 60000) + "m" : "";
+        var small = $("small", sonoBtn);
+        if (sonoTxt && !small) sonoBtn.innerHTML = icone("bedtime") + "<small>" + sonoTxt + "</small>";
+        else if (sonoTxt && small) small.textContent = sonoTxt;
+        else if (!sonoTxt && small) sonoBtn.innerHTML = icone("bedtime");
+      }
+      return;
+    }
+    miniAssinatura = assinatura;
+    el.hidden = false;
+    el.innerHTML =
+      '<div class="mini-progresso" aria-hidden="true"><i style="width:' + Math.round(prog * 100) + '%"></i></div>' +
+      '<div class="mini-inner">' +
+      '<button type="button" class="mini-capa" id="mini-abrir-capa" aria-label="Abrir player">' +
+      capaHtml(l || { titulo: st.titulo, capaUrl: capa }) + "</button>" +
+      '<button type="button" class="mini-info" id="mini-abrir"><b>' + esc(st.titulo || (l && l.titulo) || "") +
+      "</b><span>" + esc(st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1)) + "</span></button>" +
+      '<button type="button" class="mini-btn mini-ocultar-celular" id="mini-voltar" aria-label="Voltar ' + passoV + ' segundos">' +
+      icone("replay") + "<small>" + passoV + "</small></button>" +
+      '<button type="button" class="mini-btn mini-play" id="mini-play" aria-label="' +
+      (st.tocando ? "Pausar" : "Tocar") + '">' + icone(st.tocando ? "pause" : "play_arrow", "fill") + "</button>" +
+      '<button type="button" class="mini-btn mini-ocultar-celular" id="mini-avancar" aria-label="Avançar ' + passoA + ' segundos">' +
+      icone("replay") + "<small>" + passoA + "</small></button>" +
+      '<button type="button" class="mini-chip mini-ocultar-celular" id="mini-velocidade" aria-label="Velocidade">' +
+      String(Number(st.velocidade || 1)).replace(".", ",") + "×</button>" +
+      '<button type="button" class="mini-btn" id="mini-sono" aria-label="Timer de sono">' + icone("bedtime") +
+      (st.sonoRestanteMs ? "<small>" + Math.ceil(st.sonoRestanteMs / 60000) + "m</small>" : "") + "</button>" +
+      '<button type="button" class="mini-btn mini-ocultar-celular" id="mini-marcar" aria-label="Marcar trecho">' +
+      icone("bookmark_add") + "</button></div>";
+    var av = $("#mini-avancar .msr");
+    if (av) av.style.transform = "scaleX(-1)";
+    $("#mini-abrir").addEventListener("click", abrirPlayer);
+    $("#mini-abrir-capa").addEventListener("click", abrirPlayer);
+    $("#mini-play").addEventListener("click", function () { Player.toggle(); });
+    $("#mini-voltar").addEventListener("click", function () { Player.skip(-passoV); });
+    $("#mini-avancar").addEventListener("click", function () { Player.skip(passoA); });
+    $("#mini-velocidade").addEventListener("click", menuVelocidade);
+    $("#mini-sono").addEventListener("click", menuSono);
+    $("#mini-marcar").addEventListener("click", dialogoMarcador);
+  }
+
+  /* ---------------- estado do player -> interface ---------------- */
+  var ultimoCapituloPlayer = null, ultimoLivroPlayer = null;
+  function aoMudarPlayer(st) {
+    st = st || estadoPlayer();
+    renderMiniPlayer();
+    // cor da capa no site todo só enquanto toca; parou, volta ao índigo/violeta
+    if (st.tocando && settings.corDaCapa) {
+      var l = livroTocando();
+      aplicarCorCapa(st.capaUrl || capaUrl(l));
+    } else {
+      limparCorCapa();
+    }
+    if (playerAberto) {
+      if (String(st.bookId) !== String(ultimoLivroPlayer) ||
+          (st.capitulo || 0) !== ultimoCapituloPlayer) {
+        if (String(st.bookId) !== String(ultimoLivroPlayer)) capitulosPlayer = null;
+        ultimoLivroPlayer = st.bookId;
+        ultimoCapituloPlayer = st.capitulo || 0;
+        renderPlayer();
+      } else {
+        atualizarPlayerLeve();
+      }
+    }
+    // o player.js já grava capituloAtual/fraseAtual/status; espelha em memória
+    var livro = livroTocando();
+    if (livro && st.bookId != null) {
+      livro.capituloAtual = st.capitulo || 0;
+      livro.fraseAtual = st.frase || 0;
+      livro.ultimoPlay = Date.now();
+      if (statusLivro(livro) === "quero-ouvir") livro.status = "OUVINDO";
+    }
+  }
+
+  /* ---------------- eventos globais ---------------- */
+  function ligarEventos() {
+    // Capa que não carrega vira placeholder (delegação; nada de
+    // onerror inline, que a CSP bloqueia).
+    document.addEventListener("error", function (e) {
+      var img = e.target;
+      if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-capa-img")) return;
+      var span = document.createElement("span");
+      span.className = "capa-placeholder";
+      span.innerHTML = icone("auto_stories") +
+        '<span class="iniciais">' + esc(img.getAttribute("data-iniciais") || "") + "</span>";
+      img.replaceWith(span);
+    }, true);
+    document.addEventListener("click", function (e) {
+      var nav = e.target.closest("[data-nav]");
+      if (nav) { navegar(nav.dataset.nav); return; }
+      var acao = e.target.closest("[data-acao]");
+      if (acao && acao.dataset.acao === "importar") { importacao = null; navegar("importar"); return; }
+      var card = e.target.closest("[data-livro]");
+      if (card) { navegar("detalhe", card.dataset.livro); return; }
+      var rolar = e.target.closest("[data-rolar]");
+      if (rolar) {
+        var trilho = document.getElementById("trilho-" + rolar.dataset.trilho);
+        if (trilho) trilho.scrollBy({
+          left: Number(rolar.dataset.rolar) * trilho.clientWidth * 0.82,
+          behavior: settings.reduzirAnimacoes || settings.animacoes === false ? "auto" : "smooth"
+        });
+        return;
+      }
+      var mais = e.target.closest("[data-mais]");
+      if (mais) {
+        var chave = mais.dataset.mais;
+        limitePrateleira[chave] = (limitePrateleira[chave] || paginaTamanho()) + paginaTamanho();
+        renderBiblioteca($("#conteudo"));
+        return;
+      }
+      // ripple simples nos botões
+      var btn = e.target.closest(".btn,.btn-icone,.chip,.mini-btn,.play-gigante");
+      if (btn && !settings.reduzirAnimacoes && settings.animacoes !== false) {
+        var r = btn.getBoundingClientRect(), d = Math.max(r.width, r.height);
+        var span = document.createElement("span");
+        span.className = "ripple";
+        span.style.width = span.style.height = d + "px";
+        span.style.left = (e.clientX - r.left - d / 2) + "px";
+        span.style.top = (e.clientY - r.top - d / 2) + "px";
+        btn.appendChild(span);
+        setTimeout(function () { span.remove(); }, 600);
+      }
+    });
+    $("#btn-modo-teste").addEventListener("click", function () {
+      entrar({ nome: "", email: "", foto: "", teste: true });
+      toast("Modo de teste: dados só neste navegador.");
+    });
+    $("#input-arquivo").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (f) processarArquivo(f);
+    });
+    $("#input-backup").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (f) importarBackup(f);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && playerAberto) fecharPlayer();
+      var digitando = /INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName || "");
+      if (e.code === "Space" && !digitando && estadoPlayer().bookId != null &&
+          !$("#dialogo").open && document.activeElement.tagName !== "BUTTON") {
+        e.preventDefault();
+        Player.toggle();
+      }
+    });
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
+      if (String(settings.tema || "SISTEMA").toUpperCase() === "SISTEMA") aplicarSettings();
+    });
+    var timerResize;
+    window.addEventListener("resize", function () {
+      clearTimeout(timerResize);
+      timerResize = setTimeout(function () {
+        if (vista === "biblioteca" && !$("#app").hidden) renderBiblioteca($("#conteudo"));
+      }, 350);
+    });
+  }
+
+  /* ---------------- início ---------------- */
+  async function iniciar() {
+    carregarSettings();
+    aplicarSettings();
+    ligarEventos();
+    document.body.classList.add("sem-mini");
+    if (DB && DB.open) { try { await DB.open(); } catch (e) { /* allBooks avisa */ } }
+    await recarregarLivros();
+    if (Player && Player.init) Player.init({
+      onState: aoMudarPlayer,
+      onError: function (msg) { toast(msg); }
+    });
+    var c0 = conta();
+    // Sessão Google restaurada só vale até o exp do JWT; expirada (ou
+    // sem expiração conhecida) = deslogado, sem fingir sessão eterna.
+    var sessaoValida = c0.logado && (c0.teste ||
+      (Number(c0.expiraEm) && Number(c0.expiraEm) > Date.now()));
+    if (sessaoValida) {
+      $("#tela-login").hidden = true;
+      $("#app").hidden = false;
+      atualizarAvatar();
+      navegar("biblioteca");
+      renderMiniPlayer();
+    } else {
+      if (c0.logado && !c0.teste) {
+        settings.conta = Object.assign({}, c0, { logado: false, expiraEm: 0 });
+        salvarSettings();
+        $("#tela-login").hidden = false;
+        prepararLogin("Sua sessão do Google expirou. Entre de novo para continuar.");
+      } else {
+        $("#tela-login").hidden = false;
+        prepararLogin();
+      }
+    }
+  }
+  if (document.readyState === "loading")
+    document.addEventListener("DOMContentLoaded", iniciar);
+  else iniciar();
+})();
