@@ -1423,8 +1423,16 @@
       "a primeira vez são cerca de 93 MB no total (voz + motor), então prefira o Wi-Fi. " +
       "Ouça a amostra de cada voz antes de baixar e escolha a que preferir. Dá para apagar a voz baixada quando quiser.</p>" +
       '<div id="lista-vozes-neurais"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
-      '<p class="sub">Créditos: Cadu (dataset CC0) e Faber (dataset CC0, base CC BY 4.0), ' +
-      "do projeto aberto Piper; motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
+      '<p class="sub">Créditos: Cadu e Jeff Leve (dataset CC0) e Edresson Direto, ' +
+      'do projeto aberto Piper. Faber: dataset CC0 sobre a base Hi-Fi TTS ' +
+      '(gravações da leitora Cori Samuel, NVIDIA), licenciada em ' +
+      '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>; ' +
+      'a voz é um modelo treinado/adaptado a partir dessa base. Edresson Direto: ' +
+      'modelo treinado/adaptado a partir do corpus ' +
+      '<a href="https://github.com/Edresson/TTS-Portuguese-Corpus" target="_blank" rel="noopener">TTS-Portuguese-Corpus</a>, ' +
+      'licenciado em ' +
+      '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>. ' +
+      "Motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
       "(GPL-3.0). Nenhuma voz é clone de ninguém.</p></section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
       '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
@@ -2561,7 +2569,7 @@ return html;
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho). " +
+        "As vozes neurais (Cadu, Faber, Jeff Leve e Edresson Direto) estão na tela de Vozes (download uma vez, rodam no aparelho). " +
         "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
@@ -2613,7 +2621,7 @@ return html;
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
         "Importe EPUB/PDF, confirme capa e dados antes de salvar e ouça com a voz do navegador " +
-        "ou com as vozes neurais Cadu/Faber no aparelho. A conta registra as estatísticas; " +
+        "ou com as vozes neurais no aparelho. A conta registra as estatísticas; " +
         "backup no Drive é opcional e salva só o livro.</p>" +
         '<p class="sub">Ao importar, só título, autor ou ISBN são usados na busca automática ' +
         "de capa e dados do livro — e você confirma tudo antes de salvar.</p>" +

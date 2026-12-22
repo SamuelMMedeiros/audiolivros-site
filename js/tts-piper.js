@@ -6,15 +6,18 @@
  * apagáveis a qualquer momento. A narração roda num Web Worker
  * (js/tts-worker.js): o texto do livro nunca sai do aparelho.
  *
- * Tamanhos conferidos em 22/12/2026: cada voz 63,2 MB; o motor
- * (ONNX Runtime + fonemizador eSpeak) ~30 MB na primeira voz.
- * Primeira voz ≈ 93 MB no total — a tela avisa e pede confirmação
- * antes de baixar (Wi-Fi recomendado).
+ * Tamanhos conferidos em 22/12/2026 na revisão pinada: cada voz
+ * (Cadu, Faber, Jeff e Edresson, todas medium, 22.050 Hz)
+ * 63.221.984 bytes; o motor (ONNX Runtime + fonemizador eSpeak)
+ * ~30 MB na primeira voz. Primeira voz ≈ 93 MB no total — a tela
+ * avisa e pede confirmação antes de baixar (Wi-Fi recomendado).
  *
- * Licenças (créditos também na tela de Vozes): Cadu — dataset CC0;
- * Faber — dataset CC0 sobre base CC BY 4.0 (atribuição); motor
- * ONNX Runtime MIT; fonemizador/eSpeak NG GPL-3.0-or-later.
- * Nenhuma voz é clone de ninguém.
+ * Licenças (créditos completos também na tela de Vozes): Cadu e
+ * Jeff — dataset CC0; Faber — dataset CC0 sobre base Hi-Fi TTS
+ * (leitora Cori Samuel, NVIDIA) CC BY 4.0; Edresson — corpus
+ * TTS-Portuguese-Corpus CC BY 4.0; motor ONNX Runtime MIT;
+ * fonemizador/eSpeak NG GPL-3.0-or-later. As vozes são modelos
+ * treinados/adaptados a partir dessas bases. Nenhuma é clone.
  */
 (function () {
   'use strict';
@@ -31,7 +34,7 @@
       chave: 'cadu',
       nome: 'Cadu (neural)',
       descricao: 'Voz neural brasileira nova, roda no aparelho. ' +
-        'Tende a ser a mais clara das duas — ouça a amostra e julgue.',
+        'Tende a ser bem clara — ouça a amostra e julgue.',
       caminho: 'pt/pt_BR/cadu/medium/pt_BR-cadu-medium',
       tamanhoBytes: 63221984,
       licenca: 'Dataset CC0',
@@ -47,6 +50,28 @@
       tamanhoBytes: 63221984,
       licenca: 'Dataset CC0, base CC BY 4.0',
       amostra: 'faber'
+    },
+    {
+      id: 'piper:jeff',
+      chave: 'jeff',
+      nome: 'Jeff Leve (neural)',
+      descricao: 'Voz neural brasileira nova, tom de conversa, ' +
+        'roda no aparelho.',
+      caminho: 'pt/pt_BR/jeff/medium/pt_BR-jeff-medium',
+      tamanhoBytes: 63221984,
+      licenca: 'Dataset CC0',
+      amostra: 'jeff'
+    },
+    {
+      id: 'piper:edresson',
+      chave: 'edresson',
+      nome: 'Edresson Direto (neural)',
+      descricao: 'Voz neural brasileira de tom direto, ' +
+        'roda no aparelho.',
+      caminho: 'pt/pt_BR/edresson/medium/pt_BR-edresson-medium',
+      tamanhoBytes: 63221984,
+      licenca: 'Corpus CC BY 4.0',
+      amostra: 'edresson'
     }
   ];
 

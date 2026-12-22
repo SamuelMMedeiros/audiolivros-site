@@ -3,7 +3,7 @@
 Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
 antes de salvar (sempre), ouvir com a voz do navegador ou com vozes neurais brasileiras no
-aparelho (Cadu/Faber, Piper), prateleiras, busca com filtros,
+aparelho (Cadu, Faber, Jeff Leve e Edresson Direto, Piper), prateleiras, busca com filtros,
 marcadores com nota, leitura acompanhada com destaque por frase,
 timer de sono, velocidade, ajustes completos, conta própria com
 estatísticas registradas nela, backup opcional no Google Drive
@@ -19,7 +19,7 @@ js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, play
 js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
 js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
 js/player.js        narração (Web Speech + neural), vozes, timer de sono
-js/tts-piper.js     vozes neurais Cadu/Faber: download sob demanda (OPFS)
+js/tts-piper.js     vozes neurais (4): download sob demanda (OPFS)
 js/tts-worker.js    motor Piper/ONNX em Web Worker (texto não sai do aparelho)
 js/config-conta.js  configuração pública de conta/Drive (sem segredos)
 js/conta.js         conta (e-mail/senha + Google) e estatísticas na conta
@@ -46,11 +46,14 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
 
 ## Conta, vozes neurais e backup no Drive
 
-- **Vozes neurais (Cadu e Faber)**: vozes brasileiras abertas do Piper,
+- **Vozes neurais (Cadu, Faber, Jeff Leve e Edresson Direto)**: vozes brasileiras abertas do Piper,
   baixadas só quando a pessoa pede (primeira vez ≈ 93 MB: voz 63 MB +
   motor 30 MB; Wi-Fi recomendado), guardadas no aparelho (OPFS) e
   apagáveis. A narração roda num Web Worker; o texto não sai do
-  aparelho. Licenças: Cadu CC0; Faber CC0 sobre base CC BY 4.0;
+  aparelho. Licenças: Cadu e Jeff CC0; Faber CC0 sobre base Hi-Fi TTS
+  (leitora Cori Samuel, NVIDIA) CC BY 4.0; Edresson a partir do
+  TTS-Portuguese-Corpus CC BY 4.0 (modelos treinados/adaptados
+  dessas bases; créditos completos na tela de Vozes);
   ONNX Runtime MIT; fonemizador/eSpeak NG GPL-3.0-or-later.
 - **Conta própria**: criar conta e entrar com e-mail/senha, Continuar
   com Google, sair e recuperar senha. Backend Supabase (Auth +
@@ -116,7 +119,7 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
   tipo da voz que seria realmente escolhida (sem voz utilizável, ela
   aparece como indisponível, nunca como Local). Sem voz pt-BR local e sem essa
   permissão, o site avisa e orienta instalar uma voz do aparelho.
-  Vozes neurais Cadu/Faber rodam no aparelho (download sob demanda,
+  As vozes neurais rodam no aparelho (download sob demanda,
   texto não sai daqui). Clonagem da própria voz continua futura, só
   com consentimento explícito.
 - **Serviços de terceiros** (veem IP e navegador de quem acessa, como em
