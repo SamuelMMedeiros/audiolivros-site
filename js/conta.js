@@ -121,14 +121,26 @@
     return email;
   }
 
+  function textoMeta(v, max) {
+    return String(v == null ? '' : v).slice(0, max);
+  }
   function perfilDe(u) {
     if (!u) return null;
     var meta = u.user_metadata || {};
     return {
       userId: u.id,
-      nome: meta.full_name || meta.name || '',
+      nome: textoMeta('audiolivros_nome' in meta ? meta.audiolivros_nome : (meta.full_name || meta.name || ''), 200),
       email: u.email || '',
       foto: meta.avatar_url || meta.picture || '',
+      fotoGoogle: meta.picture || meta.avatar_url || '',
+      bio: textoMeta(meta.audiolivros_bio || '', 300),
+      cidade: textoMeta(meta.audiolivros_cidade || '', 120),
+      nascimento: /^\d{4}-\d{2}-\d{2}$/.test(meta.audiolivros_nascimento || '')
+        ? meta.audiolivros_nascimento : '',
+      fotoOrigem: ['google', 'local', 'drive', 'nenhuma'].indexOf(meta.audiolivros_foto_origem) >= 0
+        ? meta.audiolivros_foto_origem : '',
+      fotoDriveId: textoMeta(meta.audiolivros_foto_drive_id || '', 200),
+      fotoForma: meta.audiolivros_foto_forma === 'quadrado' ? 'quadrado' : 'circulo',
       provedor: (u.app_metadata && u.app_metadata.provider) || 'email'
     };
   }
@@ -169,9 +181,13 @@
       var meta = user.user_metadata || {};
       return sb.from('audiolivros_profiles').upsert({
         id: user.id,
-        display_name: meta.full_name || meta.name ||
+        display_name: meta.audiolivros_nome || meta.full_name || meta.name ||
           String(user.email || '').split('@')[0],
-        avatar_url: meta.avatar_url || meta.picture || null,
+        // Foto personalizada não vira URL pública: a referência fica
+        // nos metadados da conta (Drive) ou neste aparelho.
+        avatar_url: (!meta.audiolivros_foto_origem ||
+            meta.audiolivros_foto_origem === 'google')
+          ? (meta.avatar_url || meta.picture || null) : null,
         updated_at: new Date().toISOString()
       }).then(function () { return sb; });
     }).then(function (sb) {
@@ -318,6 +334,47 @@
       }).then(function (res) {
         if (res.error) throw new Error(traduzirErro(res.error));
         return true;
+      });
+    },
+
+    // Perfil completo: dados opcionais ficam nos metadados da
+    // própria conta (só a pessoa acessa, via sessão) e nome/foto
+    // pública do Google espelham na tabela com RLS. Sem SQL novo.
+    salvarPerfil: function (dados) {
+      dados = dados || {};
+      if (!user) return Promise.reject(new Error('Entre na sua conta para salvar o perfil.'));
+      var nome = textoMeta(dados.nome || '', 200).trim();
+      var nascimento = String(dados.nascimento || '');
+      if (nascimento && !/^\d{4}-\d{2}-\d{2}$/.test(nascimento)) {
+        return Promise.reject(new Error('Data de nascimento inválida.'));
+      }
+      var meta = {
+        audiolivros_nome: nome,
+        full_name: nome,
+        audiolivros_bio: textoMeta(dados.bio || '', 300).trim(),
+        audiolivros_cidade: textoMeta(dados.cidade || '', 120).trim(),
+        audiolivros_nascimento: nascimento,
+        audiolivros_foto_origem: ['google', 'local', 'drive', 'nenhuma']
+          .indexOf(dados.fotoOrigem) >= 0 ? dados.fotoOrigem : '',
+        audiolivros_foto_drive_id: textoMeta(dados.fotoDriveId || '', 200),
+        audiolivros_foto_forma: dados.fotoForma === 'quadrado' ? 'quadrado' : 'circulo'
+      };
+      return loadClient().then(function (sb) {
+        return sb.auth.updateUser({ data: meta }).then(function (res) {
+          if (res.error) throw new Error(traduzirErro(res.error));
+          user = res.data && res.data.user ? res.data.user : user;
+          return sb.from('audiolivros_profiles').upsert({
+            id: user.id,
+            display_name: nome || String(user.email || '').split('@')[0],
+            avatar_url: meta.audiolivros_foto_origem === 'google'
+              ? (perfilDe(user).fotoGoogle || null) : null,
+            updated_at: new Date().toISOString()
+          }).then(function (r2) {
+            if (r2 && r2.error) throw new Error(traduzirErro(r2.error));
+            emit('perfil');
+            return perfilDe(user);
+          });
+        });
       });
     },
 

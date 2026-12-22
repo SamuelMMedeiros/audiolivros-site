@@ -185,7 +185,7 @@ self.onmessage = function (event) {
   }).catch(function (error) {
     self.postMessage({
       id: id, ok: false,
-      error: String((error && error.message) || error || 'falha no motor de voz')
+      error: 'A voz neural falhou nesta frase. Tente de novo.'
     });
   });
 };

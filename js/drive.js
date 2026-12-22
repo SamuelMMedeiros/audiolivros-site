@@ -399,6 +399,46 @@
     });
   }
 
+  /* ---------------- foto de perfil ----------------
+   * A foto recortada/comprimida pode ficar na mesma pasta escolhida
+   * para o backup, para não pesar no site nem no banco. Só sobe por
+   * ação da pessoa; o arquivo é identificado por appProperties e
+   * nunca entra na lista de backups de livros. */
+  function enviarFotoPerfil(blob) {
+    var cfg = config();
+    if (!conectado()) return Promise.reject(new Error('Conecte o Drive primeiro.'));
+    if (!cfg.folderId) return Promise.reject(new Error('Escolha a pasta do backup primeiro.'));
+    if (!blob || !blob.size) return Promise.reject(new Error('Foto vazia.'));
+    if (blob.size > 2 * 1024 * 1024) {
+      return Promise.reject(new Error('A foto ficou grande demais. Tente outra imagem.'));
+    }
+    var metaDrive = {
+      name: 'Foto de perfil — Audiolivros.jpg',
+      mimeType: 'image/jpeg',
+      parents: [cfg.folderId],
+      appProperties: { audiolivrosFotoPerfil: '1' }
+    };
+    return enviarResumivel(metaDrive, blob).then(function (arquivo) {
+      return { fileId: arquivo.id };
+    });
+  }
+
+  function baixarArquivo(fileId) {
+    return baixarBackup(fileId);
+  }
+
+  function apagarArquivo(fileId) {
+    if (!conectado() || !fileId) return Promise.resolve(false);
+    return fetch('https://www.googleapis.com/drive/v3/files/' +
+      encodeURIComponent(fileId), {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ' + token }
+    }).then(function (res) {
+      if (res.status === 401) desconectarLocal();
+      return res.ok || res.status === 404;
+    }).catch(function () { return false; });
+  }
+
   A.Drive = {
     ativo: ativo,
     config: config,
@@ -411,6 +451,9 @@
     listarBackups: listarBackups,
     backupLivro: backupLivro,
     baixarBackup: baixarBackup,
+    enviarFotoPerfil: enviarFotoPerfil,
+    baixarArquivo: baixarArquivo,
+    apagarArquivo: apagarArquivo,
     nomeArquivo: nomeArquivo
   };
 })();

@@ -34,7 +34,8 @@
         'Tende a ser a mais clara das duas — ouça a amostra e julgue.',
       caminho: 'pt/pt_BR/cadu/medium/pt_BR-cadu-medium',
       tamanhoBytes: 63221984,
-      licenca: 'Dataset CC0'
+      licenca: 'Dataset CC0',
+      amostra: 'cadu'
     },
     {
       id: 'piper:faber',
@@ -44,7 +45,8 @@
         'roda no aparelho.',
       caminho: 'pt/pt_BR/faber/medium/pt_BR-faber-medium',
       tamanhoBytes: 63221984,
-      licenca: 'Dataset CC0, base CC BY 4.0'
+      licenca: 'Dataset CC0, base CC BY 4.0',
+      amostra: 'faber'
     }
   ];
 
@@ -114,7 +116,8 @@
       baixada: isDownloaded(v.id),
       tamanhoMB: Math.round(v.tamanhoBytes / 1000000),
       primeiraVezMB: Math.round(v.tamanhoBytes / 1000000) + (motorBaixado() ? 0 : MOTOR_MB),
-      licenca: v.licenca
+      licenca: v.licenca,
+      amostra: v.amostra
     };
   }
   function list() { return CATALOGO.map(info); }
@@ -124,7 +127,11 @@
   function isNeural(id) { return !!byId(id); }
 
   function baixarArquivo(url, esperado, signal, onProgress) {
-    return fetch(url, { signal: signal }).then(function (res) {
+    return fetch(url, { signal: signal }).catch(function (e) {
+      if (e && e.name === 'AbortError') throw e;
+      throw new Error('Não consegui baixar a voz agora. Confira a internet ' +
+        '(prefira o Wi-Fi) e toque em baixar de novo.');
+    }).then(function (res) {
       if (!res.ok || !res.body) {
         throw new Error('O download da voz falhou (' + res.status + '). Tente de novo no Wi-Fi.');
       }
@@ -144,7 +151,11 @@
           return passo();
         });
       }
-      return passo();
+      return passo().catch(function (e) {
+        if (e && (e.name === 'AbortError' || /maior que o esperado/.test(e.message || ''))) throw e;
+        throw new Error('O download da voz foi interrompido. Confira a internet ' +
+          '(prefira o Wi-Fi) e toque em baixar de novo.');
+      });
     });
   }
 
@@ -157,11 +168,31 @@
     var controller = new AbortController();
     baixando[v.chave] = controller;
     var signal = controller.signal;
+    var motorUrls = [
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.mjs',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.js',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.wasm',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data'
+    ];
+    // Baixa também o motor (cache imutável do jsDelivr) para a voz
+    // funcionar sem internet já no primeiro uso.
+    var baixarMotor = Promise.all(motorUrls.map(function (u) {
+      return fetch(u, { signal: signal }).then(function (r) {
+        if (!r.ok) throw new Error('motor');
+        return r.arrayBuffer();
+      }).catch(function (e) {
+        if (e && e.name === 'AbortError') throw e;
+        throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
+      });
+    }));
     return Promise.all([
       baixarArquivo(HF + v.caminho + '.onnx', v.tamanhoBytes, signal, onProgress),
       baixarArquivo(HF + v.caminho + '.onnx.json', 0, signal, null)
-        .then(function (b) { return b.text(); })
-    ]).then(function (parts) {
+        .then(function (b) { return b.text(); }),
+      baixarMotor
+    ]).catch(function (e) { controller.abort(); throw e; }).then(function (parts) {
       var modelo = parts[0];
       var configTexto = parts[1];
       if (modelo.size !== v.tamanhoBytes) {
@@ -221,7 +252,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=10');
+    worker = new Worker('js/tts-worker.js?v=11');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

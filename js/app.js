@@ -11,6 +11,13 @@
   /* ---------------- utilidades ---------------- */
   function $(s, r) { return (r || document).querySelector(s); }
   function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+  function erroAmigavel(e, padrao) {
+    var m = e && e.message ? String(e.message) : "";
+    if (!m || /failed to fetch|networkerror|load failed/i.test(m)) return padrao;
+    if (/^[\x00-\x7F]+$/.test(m) && !/[áéíóúâêôãõç]/i.test(m) &&
+        /error|failed|exception|invalid|undefined|null|wasm|onnx|session|tensor/i.test(m)) return padrao;
+    return m;
+  }
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -44,7 +51,7 @@
   /* ---------------- estado ---------------- */
   var settings = {};
   var livros = [];
-  var vista = "biblioteca";           // biblioteca|busca|vozes|ajustes|detalhe|importar
+  var vista = "biblioteca";           // biblioteca|busca|vozes|ajustes|perfil|detalhe|importar
   var livroAtualId = null;
   var playerAberto = false;
   var capitulosPlayer = null;         // capítulos do livro tocando (acompanhar leitura)
@@ -480,20 +487,46 @@
     navegar("biblioteca");
   }
   function entrarComPerfil(perfil) {
+    var anterior = conta();
+    if (anterior.userId && perfil.userId && anterior.userId !== perfil.userId) {
+      definirFotoLocal(null);
+      if (DB) DB.deleteProfilePhoto().catch(function () {});
+    }
     entrar({
       nome: perfil.nome || "", email: perfil.email || "",
-      foto: fotoSegura(perfil.foto) ? perfil.foto : "",
+      foto: fotoSegura(perfil.fotoGoogle || perfil.foto) ? (perfil.fotoGoogle || perfil.foto) : "",
+      fotoGoogle: fotoSegura(perfil.fotoGoogle || perfil.foto) ? (perfil.fotoGoogle || perfil.foto) : "",
+      bio: perfil.bio || "", cidade: perfil.cidade || "",
+      nascimento: perfil.nascimento || "",
+      fotoOrigem: perfil.fotoOrigem || "",
+      fotoDriveId: perfil.fotoDriveId || "", fotoDrivePendente: "", fotoForma: perfil.fotoForma || "circulo",
       teste: false, expiraEm: 0,
       userId: perfil.userId || "", provedor: perfil.provedor || "email"
     });
+    carregarFotoLocal();
+  }
+  function contaLimpa() {
+    return { logado: false, expiraEm: 0, userId: "", provedor: "", nome: "",
+      email: "", foto: "", fotoGoogle: "", bio: "", cidade: "", nascimento: "",
+      fotoOrigem: "", fotoDriveId: "", fotoDrivePendente: "", fotoForma: "circulo", teste: false };
   }
   async function sair() {
+    if (conta().fotoOrigem === "local" && fotoPerfilBlob) {
+      var escolha = await dialogoEscolha(
+        '<h2 id="dialogo-titulo">Sair da conta?</h2>' +
+        "<p>Sua foto de perfil está guardada só neste aparelho. Ao sair, ela é apagada daqui " +
+        "para outra pessoa não ver. Para manter, cancele e envie a foto para o seu Drive antes.</p>" +
+        '<div class="acoes"><button type="button" class="btn btn-texto" id="sair-nao">Cancelar</button>' +
+        '<button type="button" class="btn btn-primario" id="sair-sim">Sair mesmo assim</button></div>',
+        [["#sair-sim", "sim"], ["#sair-nao", "nao"]]);
+      if (escolha !== "sim") return;
+    }
     if (Player) Player.stop();
     if (Drive) Drive.desconectarLocal();
     if (Conta && Conta.ativo()) { try { await Conta.sair(); } catch (e) {} }
-    settings.conta = Object.assign({}, conta(),
-      { logado: false, expiraEm: 0, userId: "", provedor: "",
-        nome: "", email: "", foto: "", teste: false });
+    if (DB) { try { await DB.deleteProfilePhoto(); } catch (e) {} }
+    definirFotoLocal(null);
+    settings.conta = Object.assign({}, conta(), contaLimpa());
     salvarSettings();
     $("#app").hidden = true;
     $("#tela-login").hidden = false;
@@ -508,10 +541,9 @@
   }
   function atualizarAvatar() {
     var btn = $("#btn-conta"), c = conta();
-    btn.innerHTML = fotoSegura(c.foto)
-      ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer">'
-      : icone("person");
-    btn.setAttribute("aria-label", c.nome ? "Conta de " + c.nome + " e ajustes" : "Conta e ajustes");
+    if (!btn) return;
+    btn.innerHTML = avatarHtml();
+    btn.setAttribute("aria-label", c.nome ? "Abrir perfil de " + c.nome : "Abrir seu perfil");
   }
   function decodificarJwt(token) {
     try {
@@ -581,6 +613,7 @@
           }
           entrar({ nome: dados.name || "", email: dados.email || "",
             foto: fotoSegura(dados.picture) ? dados.picture : "",
+            fotoGoogle: fotoSegura(dados.picture) ? dados.picture : "",
             teste: false, expiraEm: expiraEm, provedor: "google" });
           toast("Bem-vindo(a) de volta!");
         }
@@ -699,6 +732,7 @@
     else if (destino === "busca") renderBusca(main);
     else if (destino === "vozes") renderVozes(main);
     else if (destino === "ajustes") renderAjustes(main);
+    else if (destino === "perfil") renderPerfil(main);
     else if (destino === "detalhe") renderDetalhe(main);
     else if (destino === "importar") renderImportar(main);
     window.scrollTo({ top: 0 });
@@ -1387,7 +1421,7 @@
       '<p class="sub">Vozes brasileiras abertas (Piper) que rodam neste aparelho: ' +
       "o texto do livro não sai daqui. Cada voz baixa uma vez só, quando você pedir — " +
       "a primeira vez são cerca de 93 MB no total (voz + motor), então prefira o Wi-Fi. " +
-      "Dá para apagar a voz baixada quando quiser.</p>" +
+      "Ouça a amostra de cada voz antes de baixar e escolha a que preferir. Dá para apagar a voz baixada quando quiser.</p>" +
       '<div id="lista-vozes-neurais"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
       '<p class="sub">Créditos: Cadu (dataset CC0) e Faber (dataset CC0, base CC BY 4.0), ' +
       "do projeto aberto Piper; motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
@@ -1538,10 +1572,13 @@
           icone("delete") + " Apagar download</button>";
       } else {
         acoes =
+          '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(v.id) +
+          '" data-amostra-src="' + esc(v.amostra || "") + '">' +
+          icone("play_arrow") + " Ouvir amostra</button>" +
           '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(v.id) + '">' +
           icone("download") + " Baixar voz (" + v.primeiraVezMB + " MB)</button>";
       }
-      return '<div class="voz-item" aria-checked="' + emUso + '">' +
+      return '<div class="voz-item" role="radio" aria-checked="' + emUso + '">' +
         '<span class="voz-icone">' + icone("record_voice_over") + "</span>" +
         '<span class="info"><b>' + esc(v.nome) + "</b><span>" + esc(v.descricao) +
         " · " + (v.baixada ? "Baixada neste aparelho (" + v.tamanhoMB + " MB)"
@@ -1577,10 +1614,42 @@
     $$("[data-neural-amostra]", alvo).forEach(function (b) {
       b.addEventListener("click", function () { amostraNeural(main, b); });
     });
+    $$("[data-neural-previa]", alvo).forEach(function (b) {
+      b.addEventListener("click", function () { amostraPrevia(b); });
+    });
+  }
+  var amostraPreviaAudio = null, amostraPreviaBtn = null;
+  function amostraPrevia(btn) {
+    if (amostraPreviaAudio && amostraPreviaBtn === btn && btn.isConnected) {
+      amostraPreviaAudio.pause(); amostraPreviaAudio = null; amostraPreviaBtn = null;
+      btn.innerHTML = icone("play_arrow") + " Ouvir amostra"; return;
+    }
+    if (amostraNeuralAudio) { amostraNeuralAudio.pause(); amostraNeuralAudio = null; }
+    if (amostraPreviaAudio) amostraPreviaAudio.pause();
+    if (amostraPreviaBtn) amostraPreviaBtn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+    if (Player && Player.state && Player.state.tocando) Player.pause();
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    var b64 = (window.AUDIOLIVROS_AMOSTRAS || {})[btn.dataset.amostraSrc] || "";
+    if (!b64) { toast("A amostra não tocou agora. Tente de novo."); return; }
+    var bytes = Uint8Array.from(atob(b64), function (ch) { return ch.charCodeAt(0); });
+    var urlAmostra = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+    var audio = new Audio(urlAmostra);
+    amostraPreviaAudio = audio; amostraPreviaBtn = btn;
+    btn.innerHTML = icone("pause") + " Pausar amostra";
+    audio.onended = function () {
+      URL.revokeObjectURL(urlAmostra);
+      if (amostraPreviaAudio === audio) { amostraPreviaAudio = null; amostraPreviaBtn = null; }
+      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+    };
+    audio.play().catch(function () {
+      amostraPreviaAudio = null; amostraPreviaBtn = null;
+      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+      toast("A amostra não tocou agora. Confira a internet e tente de novo.");
+    });
   }
   function confirmarDownloadVoz(main, v) {
     if (!v) return;
-    abrirDialogo("<h2>Baixar a voz " + esc(v.nome) + "?</h2>" +
+    abrirDialogo('<h2 id="dialogo-titulo">Baixar a voz ' + esc(v.nome) + "?</h2>" +
       "<p>São <b>" + v.primeiraVezMB + " MB</b> uma única vez" +
       (v.primeiraVezMB > v.tamanhoMB ? " (a voz e o motor que roda no aparelho)" : "") +
       ", guardados neste aparelho. Prefira o Wi-Fi. Depois de baixar, a voz " +
@@ -1620,11 +1689,12 @@
       if (vista === "vozes") renderVozes(main);
     } catch (e) {
       mostrar("");
-      toast(e && e.message ? e.message : "O download da voz falhou.");
+      toast(erroAmigavel(e, "Não consegui baixar a voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo."));
     }
   }
   async function amostraNeural(main, btn) {
     var id = btn.dataset.neuralAmostra;
+    if (amostraPreviaAudio) { amostraPreviaAudio.pause(); amostraPreviaAudio = null; if (amostraPreviaBtn && amostraPreviaBtn.isConnected) amostraPreviaBtn.innerHTML = icone("play_arrow") + " Ouvir amostra"; amostraPreviaBtn = null; }
     if (amostraNeuralAudio) {
       amostraNeuralAudio.pause();
       amostraNeuralAudio = null;
@@ -1658,7 +1728,7 @@
       }
       btn.disabled = false;
       btn.innerHTML = textoOriginal;
-      toast(e && e.message ? e.message : "A amostra não tocou.");
+      toast(erroAmigavel(e, "A amostra não tocou agora. Tente de novo."));
     }
   }
 
@@ -1701,7 +1771,7 @@
   }
 
   /* ---------------- conta e Drive nos Ajustes ---------------- */
-  function htmlContaAjustes(c) {
+  function htmlContaPerfil(c) {
     var contaAtiva = !!(Conta && Conta.ativo());
     var logadoConta = contaAtiva && c.userId;
     var titulo = c.nome || "Conta";
@@ -1711,9 +1781,7 @@
     var html =
       '<div class="linha-config"><div class="texto"><div class="rotulo">' + esc(titulo) + "</div>" +
       '<div class="descricao">' + esc(detalhe) + "</div></div>" +
-      (fotoSegura(c.foto)
-        ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer" style="width:52px;height:52px;border-radius:50%;object-fit:cover">'
-        : "") + "</div>";
+"</div>";
     if (!contaAtiva) {
       html += '<p class="sub">Entre com e-mail/senha ou Google na tela inicial ' +
         "para as estatísticas ficarem registradas na conta.</p>";
@@ -1737,24 +1805,22 @@
       html += '<p class="sub">Entre com e-mail/senha ou Google na tela inicial ' +
         "para as estatísticas ficarem registradas na conta.</p>";
     }
-    html += '<div class="acoes-linha"><button type="button" class="btn btn-contorno" id="btn-sair">' +
-      icone("logout") + " Sair</button></div>";
-    return html;
+return html;
   }
-  function ligarContaAjustes(main) {
+  function ligarContaPerfil(main) {
     var btn = $("#btn-sync-conta", main);
     if (btn) btn.addEventListener("click", async function () {
       btn.disabled = true;
       var ok = await Conta.sincronizar();
       toast(ok ? "Estatísticas sincronizadas com a conta."
                : "Não sincronizou agora; continua guardado neste aparelho.");
-      renderAjustes(main);
+      renderPerfil(main);
     });
     var forcar = $("#btn-sync-forcar", main);
     if (forcar) forcar.addEventListener("click", async function () {
       var ok = await Conta.sincronizar(true);
       toast(ok ? "Estatísticas enviadas para esta conta." : "Não sincronizou agora.");
-      renderAjustes(main);
+      renderPerfil(main);
     });
   }
 
@@ -1974,6 +2040,479 @@
     }
   }
 
+  /* ---------------- perfil completo e foto ---------------- */
+  var fotoPerfilUrl = "";
+  var fotoPerfilBlob = null;
+  function iniciaisPerfil() {
+    var c = conta();
+    var base = String(c.nome || c.email || "").trim();
+    if (!base) return "";
+    var partes = base.replace(/@.*$/, "").split(/[\s._-]+/).filter(Boolean);
+    return ((partes[0] || "")[0] || "") + ((partes[1] || "")[0] || "");
+  }
+  function fotoAtualUrl() {
+    var c = conta();
+    if ((c.fotoOrigem === "local" || c.fotoOrigem === "drive") && fotoPerfilUrl) return fotoPerfilUrl;
+    if (c.fotoOrigem === "nenhuma" || c.fotoOrigem === "local" || c.fotoOrigem === "drive") return "";
+    var google = c.fotoGoogle || c.foto || "";
+    return fotoSegura(google) ? google : "";
+  }
+  function avatarHtml() {
+    var url = fotoAtualUrl();
+    if (url) return '<img src="' + esc(url) + '" alt="" referrerpolicy="no-referrer">';
+    var ini = iniciaisPerfil();
+    return ini ? '<span class="avatar-iniciais" aria-hidden="true">' + esc(ini.toUpperCase()) + "</span>"
+               : icone("person");
+  }
+  async function carregarFotoLocal() {
+    if (!DB || !DB.getProfilePhoto) return;
+    try {
+      var blob = await DB.getProfilePhoto();
+      if (blob && blob.size) {
+        fotoPerfilBlob = blob;
+        if (fotoPerfilUrl) URL.revokeObjectURL(fotoPerfilUrl);
+        fotoPerfilUrl = URL.createObjectURL(blob);
+      }
+    } catch (e) {}
+    atualizarAvatar();
+    if (vista === "perfil") renderPerfil($("#conteudo"));
+  }
+  function definirFotoLocal(blob) {
+    fotoPerfilBlob = blob || null;
+    if (fotoPerfilUrl) URL.revokeObjectURL(fotoPerfilUrl);
+    fotoPerfilUrl = blob ? URL.createObjectURL(blob) : "";
+    atualizarAvatar();
+  }
+  async function salvarDadosPerfil() {
+    var c = conta();
+    salvarSettings();
+    atualizarAvatar();
+    if (c.userId && Conta && Conta.salvarPerfil) {
+      await Conta.salvarPerfil({
+        nome: c.nome || "", bio: c.bio || "", cidade: c.cidade || "",
+        nascimento: c.nascimento || "", fotoOrigem: c.fotoOrigem || "",
+        fotoDriveId: c.fotoDriveId || "", fotoForma: c.fotoForma || "circulo"
+      });
+    }
+  }
+  function textoOndeFoto() {
+    var c = conta();
+    if (c.fotoOrigem === "drive") return "Sua foto fica guardada na pasta do seu Google Drive que você escolheu para o backup, com uma cópia neste aparelho para abrir rápido. Ela não pesa no site.";
+    if (c.fotoOrigem === "local") return "Sua foto fica guardada só neste aparelho. Quando conectar o Google Drive em Ajustes, você pode enviá-la para a pasta do backup.";
+    if (fotoAtualUrl()) return "Você está usando a foto da sua conta Google. Troque quando quiser: a foto nova fica neste aparelho ou, com o Drive conectado, na pasta do seu backup.";
+    return "Sem foto, mostramos suas iniciais. Ao escolher uma, ela fica neste aparelho ou, com o Drive conectado, na pasta do seu backup — sem pesar no site.";
+  }
+  function renderPerfil(main) {
+    var c = conta();
+    var logado = !!c.userId;
+    var concluidos = livros.filter(function (l) { return statusLivro(l) === "concluido"; }).length;
+    var ouvindo = livros.filter(function (l) { return statusLivro(l) === "ouvindo"; }).length;
+    var totalCapitulos = livros.reduce(function (s, l) { return s + (l.totalCapitulos || 0); }, 0);
+    var driveCfg = Drive ? Drive.config() : {};
+    var driveTexto = Drive && Drive.conectado()
+      ? "Google Drive conectado" + (driveCfg.folderName ? " · pasta “" + driveCfg.folderName + "”" : " · escolha uma pasta em Ajustes")
+      : (driveCfg.folderName ? "Pasta do backup: “" + driveCfg.folderName + "” (Drive não conectado agora)" : "Backup no Google Drive não conectado");
+    var hojeIso = new Date().toISOString().slice(0, 10);
+    main.innerHTML =
+      '<div class="cabecalho-pagina"><h1 tabindex="-1">Seu perfil</h1><p>Personalize como você aparece e veja sua leitura.</p></div>' +
+      '<section class="cartao perfil-hero">' +
+        '<div class="perfil-foto-wrap"><button type="button" class="perfil-foto' + (c.fotoForma === "quadrado" ? " quadrada" : "") + '" id="btn-foto-perfil" aria-label="Trocar ou ajustar sua foto de perfil">' +
+          avatarHtml() + '</button>' +
+          '<button type="button" class="perfil-foto-badge" id="btn-foto-badge" aria-label="Editar foto de perfil">' + icone("photo_camera") + "</button></div>" +
+        '<div class="perfil-hero-info"><h2>' + esc(c.nome || "Seu perfil") + "</h2>" +
+          (c.email ? '<p class="sub">' + icone("mail") + " " + esc(c.email) + "</p>" : "") +
+          (c.bio ? '<p class="perfil-bio">' + esc(c.bio) + "</p>" : "") +
+          '<div class="etiquetas"><span class="etiqueta">' +
+            (logado ? (c.provedor === "google" ? "Conta Google" : "Conta por e-mail") : "Sem conta — só neste aparelho") +
+            "</span>" +
+            (c.cidade ? '<span class="etiqueta">' + icone("location_on") + " " + esc(c.cidade) + "</span>" : "") +
+          "</div>" +
+          '<div class="acoes-linha"><button type="button" class="btn btn-tonal" id="btn-trocar-foto">' + icone("photo_camera") + " Trocar foto</button>" +
+          '<button type="button" class="btn btn-texto" data-nav="ajustes">' + icone("settings") + " Ajustes</button></div>" +
+          '<p class="sub">' + esc(textoOndeFoto()) + "</p>" +
+        "</div></section>" +
+      '<div class="ajustes-grade">' +
+      secaoAjustes("Sobre você", "person",
+        '<form id="form-perfil">' +
+        '<label class="campo">Nome de exibição<input id="perfil-nome" type="text" maxlength="80" autocomplete="name" value="' + esc(c.nome || "") + '" placeholder="Como quer ser chamado"></label>' +
+        (c.email ? '<label class="campo">E-mail<input type="email" value="' + esc(c.email) + '" readonly><small>Vem da sua conta e não muda por aqui.</small></label>' : "") +
+        '<label class="campo">Bio (opcional)<textarea id="perfil-bio" rows="3" maxlength="280" placeholder="Uma frase sobre você e suas leituras">' + esc(c.bio || "") + '</textarea><small><span id="perfil-bio-conta">' + String(c.bio || "").length + '</span>/280</small></label>' +
+        '<div class="grade-campos">' +
+        '<label class="campo">Cidade (opcional)<input id="perfil-cidade" type="text" maxlength="80" autocomplete="address-level2" value="' + esc(c.cidade || "") + '" placeholder="Sua cidade"></label>' +
+        '<label class="campo">Data de nascimento (opcional)<input id="perfil-nascimento" type="date" max="' + hojeIso + '" value="' + esc(c.nascimento || "") + '"></label>' +
+        "</div>" +
+        '<p class="sub">' + (logado ? "Ao salvar, fica guardado na sua conta." : "Sem conta, fica guardado só neste aparelho.") + "</p>" +
+        '<div class="acoes-linha"><button type="submit" class="btn btn-primario" id="btn-salvar-perfil">' + icone("check") + " Salvar perfil</button></div>" +
+        "</form>") +
+      secaoAjustes("Estatísticas de leitura", "bar_chart",
+        '<div class="estatisticas">' +
+        '<div class="estatistica"><b>' + livros.length + "</b><span>livros</span></div>" +
+        '<div class="estatistica"><b>' + ouvindo + "</b><span>ouvindo</span></div>" +
+        '<div class="estatistica"><b>' + concluidos + "</b><span>concluídos</span></div>" +
+        '<div class="estatistica"><b>' + totalCapitulos + "</b><span>capítulos</span></div>" +
+        '<div class="estatistica"><b id="stat-hoje">…</b><span>ouvidas hoje</span></div>' +
+        '<div class="estatistica"><b id="stat-semana">…</b><span>ouvidas em 7 dias</span></div>' +
+        '<div class="estatistica"><b id="stat-total">…</b><span>ouvidas no total</span></div></div>' +
+        '<p class="sub" style="margin-top:12px">' +
+        (logado ? "Suas estatísticas ficam registradas na conta e voltam em outro aparelho." : "Sem conta, suas estatísticas ficam só neste aparelho.") + "</p>") +
+      secaoAjustes("Conta e backup", "shield",
+        htmlContaPerfil(c) +
+        '<div class="linha-config"><div class="texto"><div class="rotulo">Backup e foto no Drive</div>' +
+        '<div class="descricao">' + esc(driveTexto) + "</div></div></div>" +
+        '<div class="acoes-linha"><button type="button" class="btn btn-tonal" data-nav="ajustes">' + icone("settings") + " Gerenciar em Ajustes</button>" +
+        (c.fotoOrigem === "local" && fotoPerfilBlob
+          ? '<button type="button" class="btn btn-tonal" id="btn-foto-drive">' + icone("cloud_upload") + " Enviar foto para o Drive</button>" : "") +
+        (c.fotoOrigem === "drive" && c.fotoDriveId && !fotoPerfilBlob
+          ? '<button type="button" class="btn btn-tonal" id="btn-foto-carregar">' + icone("download") + " Carregar foto do Drive</button>" : "") +
+        (c.fotoDrivePendente
+          ? '<button type="button" class="btn btn-tonal" id="btn-foto-pendente">' + icone("delete") + " Apagar cópia antiga do Drive</button>" : "") +
+        "</div>" +
+        '<p class="aviso">' + icone("shield") + "Seus livros ficam neste aparelho. O backup opcional no Drive guarda só o arquivo do livro e, se você enviar, a foto de perfil.</p>") +
+      "</div>" +
+      '<div class="acoes-linha perfil-sair">' +
+        (logado || c.teste
+          ? '<button type="button" class="btn btn-contorno" id="btn-sair">' + icone("logout") + (logado ? " Sair da conta" : " Voltar à tela inicial") + "</button>"
+          : '<button type="button" class="btn btn-primario" id="btn-entrar-perfil">Entrar ou criar conta</button>') +
+      "</div>";
+    $("#btn-foto-perfil", main).addEventListener("click", menuFotoPerfil);
+    $("#btn-foto-badge", main).addEventListener("click", menuFotoPerfil);
+    $("#btn-trocar-foto", main).addEventListener("click", function () { $("#input-foto").click(); });
+    var bio = $("#perfil-bio", main);
+    bio.addEventListener("input", function () { $("#perfil-bio-conta", main).textContent = bio.value.length; });
+    $("#form-perfil", main).addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var btn = $("#btn-salvar-perfil", main); btn.disabled = true;
+      settings.conta = Object.assign({}, conta(), {
+        nome: $("#perfil-nome", main).value.trim().slice(0, 80),
+        bio: bio.value.trim().slice(0, 280),
+        cidade: $("#perfil-cidade", main).value.trim().slice(0, 80),
+        nascimento: $("#perfil-nascimento", main).value || ""
+      });
+      try {
+        await salvarDadosPerfil();
+        toast("Perfil salvo.");
+        renderPerfil(main);
+      } catch (err) {
+        salvarSettings(); atualizarAvatar();
+        toast(erroAmigavel(err, "Não consegui salvar na conta agora. Ficou guardado neste aparelho; tente de novo."));
+      } finally { btn.disabled = false; }
+    });
+    ligarContaPerfil(main);
+    var sairBtn = $("#btn-sair", main);
+    if (sairBtn) sairBtn.addEventListener("click", sair);
+    var entrarBtn = $("#btn-entrar-perfil", main);
+    if (entrarBtn) entrarBtn.addEventListener("click", sair);
+    var enviarBtn = $("#btn-foto-drive", main);
+    if (enviarBtn) enviarBtn.addEventListener("click", enviarFotoParaDrive);
+    var carregarBtn = $("#btn-foto-carregar", main);
+    if (carregarBtn) carregarBtn.addEventListener("click", carregarFotoDoDrive);
+    var pendenteBtn = $("#btn-foto-pendente", main);
+    if (pendenteBtn) pendenteBtn.addEventListener("click", async function () {
+      var idPendente = conta().fotoDrivePendente;
+      try {
+        if (!Drive.conectado()) await Drive.conectar();
+        var ok = await Drive.apagarArquivo(idPendente);
+        if (!ok) throw new Error("não apagou");
+        var nova = Object.assign({}, conta(), { fotoDrivePendente: "" });
+        if (nova.fotoDriveId === idPendente && nova.fotoOrigem !== "drive") nova.fotoDriveId = "";
+        settings.conta = nova;
+        try { await salvarDadosPerfil(); } catch (e) { salvarSettings(); }
+        toast("Cópia antiga apagada do Drive.");
+        renderPerfil(main);
+      } catch (e) { toast("Não consegui apagar a cópia antiga agora. Tente de novo."); }
+    });
+    if (DB && DB.listeningSecondsSince) {
+      var fmtSeg = function (seg) {
+        seg = Math.round(Number(seg) || 0);
+        return seg < 60 ? seg + "s" : (fmtDuracao(seg / 60) || "0 min");
+      };
+      var hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+      var semana = new Date(hoje); semana.setDate(semana.getDate() - 6);
+      Promise.all([DB.listeningSecondsSince(hoje), DB.listeningSecondsSince(semana),
+        DB.listeningSecondsSince("2000-01-01")]).then(function (vals) {
+        if (vista !== "perfil") return;
+        var a = $("#stat-hoje"), b = $("#stat-semana"), d = $("#stat-total");
+        if (a) a.textContent = fmtSeg(vals[0]);
+        if (b) b.textContent = fmtSeg(vals[1]);
+        if (d) d.textContent = fmtSeg(vals[2]);
+      }).catch(function () {});
+    }
+  }
+  function menuFotoPerfil() {
+    var c = conta();
+    var temGoogle = fotoSegura(c.fotoGoogle || "");
+    var html = '<h2 id="dialogo-titulo">Foto de perfil</h2><p>' + esc(textoOndeFoto()) + '</p><div class="menu-opcoes">' +
+      '<button type="button" id="foto-menu-trocar">' + icone("upload") + " Escolher foto do aparelho</button>" +
+      (fotoPerfilBlob ? '<button type="button" id="foto-menu-ajustar">' + icone("edit") + " Ajustar foto atual</button>" : "") +
+      (c.fotoOrigem === "local" && fotoPerfilBlob ? '<button type="button" id="foto-menu-drive">' + icone("cloud_upload") + " Enviar para o meu Drive</button>" : "") +
+      (c.fotoOrigem === "drive" && c.fotoDriveId && !fotoPerfilBlob ? '<button type="button" id="foto-menu-carregar">' + icone("download") + " Carregar do meu Drive</button>" : "") +
+      (temGoogle && c.fotoOrigem !== "google" ? '<button type="button" id="foto-menu-google">' + icone("person") + " Usar foto do Google</button>" : "") +
+      (fotoAtualUrl() || fotoPerfilBlob ? '<button type="button" id="foto-menu-remover">' + icone("delete") + " Remover foto</button>" : "") +
+      '<button type="button" data-fechar>' + icone("close") + " Cancelar</button></div>";
+    abrirDialogo(html);
+    $("#foto-menu-trocar").addEventListener("click", function () { fecharDialogo(); $("#input-foto").click(); });
+    var ajustar = $("#foto-menu-ajustar");
+    if (ajustar) ajustar.addEventListener("click", function () { abrirEditorFoto(fotoPerfilBlob); });
+    var drv = $("#foto-menu-drive");
+    if (drv) drv.addEventListener("click", function () { fecharDialogo(); enviarFotoParaDrive(); });
+    var car = $("#foto-menu-carregar");
+    if (car) car.addEventListener("click", function () { fecharDialogo(); carregarFotoDoDrive(); });
+    var goo = $("#foto-menu-google");
+    if (goo) goo.addEventListener("click", function () { fecharDialogo(); usarFotoGoogle(); });
+    var rem = $("#foto-menu-remover");
+    if (rem) rem.addEventListener("click", function () { confirmarRemoverFoto(); });
+  }
+  async function apagarFotoDriveSePossivel() {
+    var c = conta();
+    if (!c.fotoDriveId || !Drive) return true;
+    try {
+      if (!Drive.conectado()) await Drive.conectar();
+      return await Drive.apagarArquivo(c.fotoDriveId);
+    } catch (e) { return false; }
+  }
+  function pendentePreservado(novoId) {
+    var atual = conta().fotoDrivePendente || "";
+    if (atual && atual !== novoId) return atual;
+    return novoId || "";
+  }
+  async function usarFotoGoogle() {
+    var apagou = await apagarFotoDriveSePossivel();
+    if (DB) await DB.deleteProfilePhoto();
+    definirFotoLocal(null);
+    settings.conta = Object.assign({}, conta(), { fotoOrigem: "google", fotoDriveId: apagou ? "" : conta().fotoDriveId, fotoDrivePendente: pendentePreservado(apagou ? "" : conta().fotoDriveId) });
+    try { await salvarDadosPerfil(); } catch (e) { salvarSettings(); }
+    atualizarAvatar();
+    toast(apagou ? "Agora você está usando a foto do Google."
+                 : "Foto do Google em uso. A cópia antiga pode continuar na pasta do seu Drive.");
+    if (vista === "perfil") renderPerfil($("#conteudo"));
+  }
+  function confirmarRemoverFoto() {
+    abrirDialogo('<h2 id="dialogo-titulo">Remover sua foto?</h2>' +
+      "<p>Você volta a aparecer com suas iniciais. Se a foto estiver no seu Drive, tentamos apagar de lá também.</p>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-primario" id="foto-remover-confirmar">' + icone("delete") + " Remover foto</button></div>");
+    $("#foto-remover-confirmar").addEventListener("click", async function () {
+      fecharDialogo();
+      var apagou = await apagarFotoDriveSePossivel();
+      if (DB) await DB.deleteProfilePhoto();
+      definirFotoLocal(null);
+      settings.conta = Object.assign({}, conta(), { fotoOrigem: "nenhuma", fotoDriveId: apagou ? "" : conta().fotoDriveId, fotoDrivePendente: pendentePreservado(apagou ? "" : conta().fotoDriveId) });
+      try { await salvarDadosPerfil(); } catch (e) { salvarSettings(); }
+      atualizarAvatar();
+      toast(apagou ? "Foto removida." : "Foto removida daqui. A cópia pode continuar na pasta do seu Drive.");
+      if (vista === "perfil") renderPerfil($("#conteudo"));
+    });
+  }
+  async function garantirDriveComPasta() {
+    if (!Drive || !Drive.ativo()) throw new Error("O backup no Drive não está disponível agora.");
+    if (!Drive.conectado()) await Drive.conectar();
+    if (!Drive.config().folderId) await Drive.escolherPasta();
+    if (!Drive.config().folderId) throw new Error("Escolha a pasta do backup para guardar a foto.");
+  }
+  async function enviarFotoParaDrive() {
+    if (!fotoPerfilBlob) { toast("Escolha uma foto primeiro."); return; }
+    try {
+      toast("Enviando sua foto para o Drive…");
+      await garantirDriveComPasta();
+      var antigo = conta().fotoDriveId || "";
+      var res = await Drive.enviarFotoPerfil(fotoPerfilBlob);
+      settings.conta = Object.assign({}, conta(), { fotoOrigem: "drive", fotoDriveId: res.fileId });
+      try { await salvarDadosPerfil(); } catch (e) { salvarSettings(); }
+      if (antigo && antigo !== res.fileId) {
+        var apagouAntigo = await Drive.apagarArquivo(antigo).catch(function () { return false; });
+        if (!apagouAntigo) { settings.conta = Object.assign({}, conta(), { fotoDrivePendente: antigo }); salvarSettings(); }
+      }
+      toast("Foto guardada na pasta do seu Drive.");
+      if (vista === "perfil") renderPerfil($("#conteudo"));
+    } catch (e) {
+      toast(erroAmigavel(e, "Não consegui enviar a foto para o Drive agora. Ela continua neste aparelho."));
+    }
+  }
+  async function carregarFotoDoDrive() {
+    var c = conta();
+    if (!c.fotoDriveId) return;
+    try {
+      toast("Carregando sua foto do Drive…");
+      if (!Drive.conectado()) await Drive.conectar();
+      var blob = await Drive.baixarArquivo(c.fotoDriveId);
+      var cabeca = blob ? new Uint8Array(await blob.slice(0, 12).arrayBuffer()) : new Uint8Array();
+      var ehJpeg = cabeca[0] === 0xff && cabeca[1] === 0xd8;
+      var ehPng = cabeca[0] === 0x89 && cabeca[1] === 0x50;
+      var ehWebp = cabeca[0] === 0x52 && cabeca[8] === 0x57;
+      if (!blob || !blob.size || blob.size > 2 * 1024 * 1024 || !(ehJpeg || ehPng || ehWebp)) {
+        throw new Error("A foto guardada no Drive não veio como imagem válida.");
+      }
+      if (DB) await DB.putProfilePhoto(blob);
+      definirFotoLocal(blob);
+      toast("Foto carregada do seu Drive.");
+      if (vista === "perfil") renderPerfil($("#conteudo"));
+    } catch (e) {
+      toast(erroAmigavel(e, "Não consegui carregar a foto do Drive agora."));
+    }
+  }
+  async function abrirEditorFoto(arquivo) {
+    if (!arquivo) return;
+    if (arquivo.size > 15 * 1024 * 1024) { toast("Essa imagem é grande demais. Escolha uma de até 15 MB."); return; }
+    if (arquivo.type && !/^image\/(jpeg|png|webp|gif|bmp|avif)$/.test(arquivo.type)) { toast("Escolha uma foto JPG, PNG ou WebP."); return; }
+    var img;
+    try {
+      if (window.createImageBitmap) img = await createImageBitmap(arquivo, { imageOrientation: "from-image" });
+      else throw new Error("sem bitmap");
+    } catch (e) {
+      try {
+        img = await new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(arquivo);
+          var el = new Image();
+          el.onload = function () { URL.revokeObjectURL(url); resolve(el); };
+          el.onerror = function () { URL.revokeObjectURL(url); reject(new Error("imagem")); };
+          el.src = url;
+        });
+      } catch (e2) {
+        toast("Não consegui abrir essa imagem neste aparelho. Tente uma foto JPG ou PNG.");
+        return;
+      }
+    }
+    var iw = img.width || img.naturalWidth, ih = img.height || img.naturalHeight;
+    if (!iw || !ih) { toast("Não consegui abrir essa imagem."); return; }
+    if (iw > 8000 || ih > 8000 || iw * ih > 40000000) { toast("Essa imagem é grande demais. Escolha uma foto menor."); return; }
+    var estado = { zoom: 1, x: 0, y: 0, giro: 0, forma: conta().fotoForma === "quadrado" ? "quadrado" : "circulo" };
+    abrirDialogo(
+      '<h2 id="dialogo-titulo">Ajustar foto</h2>' +
+      "<p>Arraste para posicionar. Use o zoom e o giro até ficar do seu jeito.</p>" +
+      '<div class="editor-foto"><canvas id="editor-canvas" width="640" height="640" tabindex="0" ' +
+      'aria-label="Prévia do recorte da foto. Arraste ou use as setas para mover; mais e menos para zoom."></canvas>' +
+      '<div class="editor-mascara ' + estado.forma + '" id="editor-mascara" aria-hidden="true"></div></div>' +
+      '<div class="editor-previas" aria-hidden="true">' +
+      '<span class="editor-previa-grande' + (estado.forma === "quadrado" ? " quadrada" : "") + '"><canvas id="editor-previa-grande" width="192" height="192"></canvas><small>Perfil</small></span>' +
+      '<span class="editor-previa-pequena"><canvas id="editor-previa-pequena" width="96" height="96"></canvas><small>Topo</small></span>' +
+      '<span class="editor-previa-nome"><b>' + esc(conta().nome || "Seu perfil") + "</b><small>" + esc(conta().email || "") + "</small></span></div>" +
+      '<div class="linha-config"><div class="texto"><div class="rotulo">' + icone("zoom_in") + " Zoom</div>" +
+      '<input type="range" id="editor-zoom" min="1" max="3" step="0.01" value="1" aria-label="Zoom da foto"></div>' +
+      '<span class="valor-slider" id="editor-zoom-valor">100%</span></div>' +
+      '<div class="acoes-linha editor-acoes">' +
+      '<button type="button" class="btn btn-tonal" id="editor-girar">' + icone("rotate_right") + " Girar</button>" +
+      '<button type="button" class="btn btn-tonal" id="editor-forma" aria-pressed="' + (estado.forma === "quadrado") + '">' + (estado.forma === "quadrado" ? "Recorte circular" : "Recorte quadrado") + '</button>' +
+      '<button type="button" class="btn btn-texto" id="editor-centrar">' + icone("restart_alt") + " Centralizar</button></div>" +
+      (Drive && Drive.conectado() && Drive.config().folderId
+        ? '<label class="linha-config"><span class="texto"><span class="rotulo">Guardar também no meu Drive</span>' +
+          '<span class="descricao">Na pasta “' + esc(Drive.config().folderName || "do backup") + '”, junto do backup. Desmarque para deixar só neste aparelho.</span></span>' +
+          '<input type="checkbox" id="editor-drive" style="width:26px;height:26px;accent-color:var(--primary)"' +
+          (conta().fotoOrigem === "drive" ? " checked" : "") + "></label>"
+        : '<p class="sub">A foto fica guardada neste aparelho. Com o Drive conectado em Ajustes, você pode enviá-la para a pasta do backup.</p>') +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+      '<button type="button" class="btn btn-primario" id="editor-usar">' + icone("check") + " Usar esta foto</button></div>");
+    var dialogo = $("#dialogo");
+    dialogo.classList.add("dialogo-editor");
+    dialogo.addEventListener("close", function aoFechar() {
+      dialogo.classList.remove("dialogo-editor");
+      dialogo.removeEventListener("close", aoFechar);
+      if (img.close) img.close();
+    });
+    var canvas = $("#editor-canvas");
+    function desenharEm(ctx, tamanho) {
+      var giro = estado.giro % 360;
+      var troca = giro === 90 || giro === 270;
+      var larg = troca ? ih : iw, alt = troca ? iw : ih;
+      var escala = Math.max(tamanho / larg, tamanho / alt) * estado.zoom;
+      var maxX = Math.max(0, (larg * escala - tamanho) / 2) * 640 / tamanho;
+      var maxY = Math.max(0, (alt * escala - tamanho) / 2) * 640 / tamanho;
+      estado.x = Math.max(-maxX, Math.min(maxX, estado.x));
+      estado.y = Math.max(-maxY, Math.min(maxY, estado.y));
+      ctx.save();
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tamanho, tamanho);
+      ctx.translate(tamanho / 2 + estado.x * tamanho / 640, tamanho / 2 + estado.y * tamanho / 640);
+      ctx.rotate(giro * Math.PI / 180);
+      ctx.scale(escala, escala);
+      ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih);
+      ctx.restore();
+    }
+    function desenhar() {
+      desenharEm(canvas.getContext("2d"), 640);
+      desenharEm($("#editor-previa-grande").getContext("2d"), 192);
+      desenharEm($("#editor-previa-pequena").getContext("2d"), 96);
+      $("#editor-zoom-valor").textContent = Math.round(estado.zoom * 100) + "%";
+    }
+    desenhar();
+    var arrastando = null;
+    canvas.addEventListener("pointerdown", function (e) {
+      arrastando = { x: e.clientX, y: e.clientY, ox: estado.x, oy: estado.y };
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", function (e) {
+      if (!arrastando) return;
+      var fator = 640 / canvas.getBoundingClientRect().width;
+      estado.x = Math.max(-320, Math.min(320, arrastando.ox + (e.clientX - arrastando.x) * fator));
+      estado.y = Math.max(-320, Math.min(320, arrastando.oy + (e.clientY - arrastando.y) * fator));
+      desenhar();
+    });
+    ["pointerup", "pointercancel"].forEach(function (ev) {
+      canvas.addEventListener(ev, function () { arrastando = null; });
+    });
+    canvas.addEventListener("keydown", function (e) {
+      var passo = e.shiftKey ? 24 : 8;
+      if (e.key === "ArrowLeft") estado.x -= passo;
+      else if (e.key === "ArrowRight") estado.x += passo;
+      else if (e.key === "ArrowUp") estado.y -= passo;
+      else if (e.key === "ArrowDown") estado.y += passo;
+      else if (e.key === "+" || e.key === "=") estado.zoom = Math.min(3, estado.zoom + 0.05);
+      else if (e.key === "-") estado.zoom = Math.max(1, estado.zoom - 0.05);
+      else return;
+      e.preventDefault();
+      $("#editor-zoom").value = estado.zoom;
+      desenhar();
+    });
+    $("#editor-zoom").addEventListener("input", function (e) { estado.zoom = Number(e.target.value); desenhar(); });
+    $("#editor-girar").addEventListener("click", function () { estado.giro = (estado.giro + 90) % 360; desenhar(); });
+    $("#editor-centrar").addEventListener("click", function () {
+      estado.x = 0; estado.y = 0; estado.zoom = 1; estado.giro = 0;
+      $("#editor-zoom").value = 1; desenhar();
+    });
+    $("#editor-forma").addEventListener("click", function (e) {
+      estado.forma = estado.forma === "circulo" ? "quadrado" : "circulo";
+      $("#editor-mascara").className = "editor-mascara " + estado.forma;
+      document.querySelector(".editor-previa-grande").classList.toggle("quadrada", estado.forma === "quadrado");
+      e.currentTarget.textContent = estado.forma === "circulo" ? "Recorte quadrado" : "Recorte circular";
+      e.currentTarget.setAttribute("aria-pressed", String(estado.forma === "quadrado"));
+    });
+    $("#editor-usar").addEventListener("click", async function (e) {
+      var btn = e.currentTarget; btn.disabled = true; btn.textContent = "Guardando a foto…";
+      try {
+        var saida = document.createElement("canvas");
+        saida.width = 512; saida.height = 512;
+        desenharEm(saida.getContext("2d"), 512);
+        var blob = await new Promise(function (resolve) { saida.toBlob(resolve, "image/jpeg", 0.85); });
+        if (!blob) throw new Error("Não consegui preparar a foto.");
+        if (DB) await DB.putProfilePhoto(blob);
+        definirFotoLocal(blob);
+        var antigo = conta().fotoDriveId || "";
+        var foiDrive = false;
+        var querDrive = $("#editor-drive") && $("#editor-drive").checked;
+        if (querDrive && Drive && Drive.conectado() && Drive.config().folderId) {
+          try {
+            var res = await Drive.enviarFotoPerfil(blob);
+            settings.conta = Object.assign({}, conta(), { fotoOrigem: "drive", fotoDriveId: res.fileId, fotoForma: estado.forma });
+            foiDrive = true;
+            if (antigo && antigo !== res.fileId) {
+              var okAntigo = await Drive.apagarArquivo(antigo).catch(function () { return false; });
+              if (!okAntigo) settings.conta = Object.assign({}, conta(), { fotoDrivePendente: antigo });
+            }
+          } catch (errDrive) { /* fica local, com opção de enviar depois */ }
+        }
+        if (!foiDrive) settings.conta = Object.assign({}, conta(), { fotoOrigem: "local", fotoDriveId: antigo || "", fotoDrivePendente: pendentePreservado(antigo || ""), fotoForma: estado.forma });
+        try { await salvarDadosPerfil(); } catch (err) { salvarSettings(); }
+        fecharDialogo();
+        atualizarAvatar();
+        toast(foiDrive ? "Foto atualizada e guardada na pasta do seu Drive."
+                       : "Foto atualizada e guardada neste aparelho.");
+        if (vista === "perfil") renderPerfil($("#conteudo"));
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = icone("check") + " Usar esta foto";
+        toast(erroAmigavel(err, "Não consegui guardar essa foto. Tente outra imagem."));
+      }
+    });
+  }
+
   async function renderAjustes(main) {
     var c = conta();
     var totalMarcadores = 0;
@@ -2058,8 +2597,6 @@
         linhaInterruptor("altoContraste", "Alto contraste", "Texto e bordas mais fortes.") +
         linhaInterruptor("reduzirAnimacoes", "Reduzir animações", "Desliga quiques e transições.")) +
 
-      secaoAjustes("Conta", "person", htmlContaAjustes(c)) +
-
       secaoAjustes("Backup no Google Drive (opcional)", "cloud_upload",
         '<div id="drive-ajustes">' + htmlDriveAjustes() + "</div>") +
 
@@ -2072,21 +2609,6 @@
         '<div class="acoes-linha">' +
         '<button type="button" class="btn btn-tonal" id="btn-exportar">' + icone("download") + " Exportar backup</button>" +
         '<button type="button" class="btn btn-tonal" id="btn-importar-backup">' + icone("restore") + " Importar backup</button></div>") +
-
-      secaoAjustes("Estatísticas", "bar_chart",
-        '<div class="estatisticas">' +
-        '<div class="estatistica"><b>' + livros.length + "</b><span>livros</span></div>" +
-        '<div class="estatistica"><b>' + ouvindo + "</b><span>ouvindo</span></div>" +
-        '<div class="estatistica"><b>' + concluidos + "</b><span>concluídos</span></div>" +
-        '<div class="estatistica"><b>' + totalCapitulos + "</b><span>capítulos</span></div>" +
-        '<div class="estatistica"><b id="stat-hoje">…</b><span>ouvidas hoje</span></div>' +
-        '<div class="estatistica"><b id="stat-semana">…</b><span>ouvidas em 7 dias</span></div>' +
-        '<div class="estatistica"><b id="stat-total">…</b><span>ouvidas no total</span></div></div>' +
-        '<p class="sub" style="margin-top:12px">Tempo real de narração. ' +
-        (Conta && Conta.ativo() && c.userId
-          ? "Logado, as estatísticas ficam registradas na sua conta e voltam em outro aparelho (pelo maior valor de cada dia)."
-          : "Sem conta, ficam só neste aparelho.") +
-        ' A duração de cada livro continua sendo uma estimativa (≈).</p>') +
 
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
@@ -2128,31 +2650,9 @@
         if (chave === "desfoque") sincronizarDesfoquePlayer();
       });
     });
-    var btnSair = $("#btn-sair");
-    if (btnSair) btnSair.addEventListener("click", sair);
-    ligarContaAjustes(main);
     ligarDriveAjustes(main);
     $("#btn-exportar").addEventListener("click", exportarBackup);
     $("#btn-importar-backup").addEventListener("click", function () { $("#input-backup").click(); });
-    if (DB && DB.listeningSecondsSince) {
-      var fmtSeg = function (seg) {
-        seg = Math.round(Number(seg) || 0);
-        if (seg < 60) return seg + "s";
-        return fmtDuracao(seg / 60) || "0 min";
-      };
-      var hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-      var semana = new Date(hoje); semana.setDate(semana.getDate() - 6);
-      Promise.all([
-        DB.listeningSecondsSince(hoje),
-        DB.listeningSecondsSince(semana),
-        DB.listeningSecondsSince("2000-01-01")
-      ]).then(function (vals) {
-        var a = $("#stat-hoje"), b = $("#stat-semana"), cEl = $("#stat-total");
-        if (a) a.textContent = fmtSeg(vals[0]);
-        if (b) b.textContent = fmtSeg(vals[1]);
-        if (cEl) cEl.textContent = fmtSeg(vals[2]);
-      }).catch(function () {});
-    }
     obterVozes().then(function (vozes) {
       var el = $("#ajuste-voz-atual");
       if (!el) return;
@@ -2711,13 +3211,21 @@
       }
     });
     $("#btn-modo-teste").addEventListener("click", function () {
-      entrar({ nome: "", email: "", foto: "", teste: true });
+      definirFotoLocal(null);
+      if (DB) DB.deleteProfilePhoto().catch(function () {});
+      entrar({ nome: "", email: "", foto: "", fotoGoogle: "", bio: "", cidade: "",
+        nascimento: "", fotoOrigem: "", fotoDriveId: "", fotoDrivePendente: "", fotoForma: "circulo", expiraEm: 0, userId: "", provedor: "", teste: true });
       toast("Sem conta: seus dados ficam só neste navegador.");
     });
     $("#input-arquivo").addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       e.target.value = "";
       if (f) processarArquivo(f);
+    });
+    $("#input-foto").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (f) abrirEditorFoto(f);
     });
     $("#input-backup").addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
@@ -2789,14 +3297,15 @@
     if (Conta) {
       Conta.onChange(function (estado) {
         if (estado.evento === "recuperacao") { dialogoNovaSenha(); return; }
-        if (estado.evento === "sync-outro-dono" && vista === "ajustes") {
-          renderAjustes($("#conteudo"));
+        if (estado.evento === "sync-outro-dono" && vista === "perfil") {
+          renderPerfil($("#conteudo"));
         }
         if (estado.evento === "saiu" && conta().userId) {
-          settings.conta = Object.assign({}, conta(),
-            { logado: false, userId: "", provedor: "" });
+          settings.conta = Object.assign({}, conta(), contaLimpa());
           salvarSettings();
-          if (vista === "ajustes") renderAjustes($("#conteudo"));
+          definirFotoLocal(null);
+          if (DB) DB.deleteProfilePhoto().catch(function () {});
+          if (vista === "perfil") renderPerfil($("#conteudo"));
         }
       });
     }
@@ -2833,8 +3342,9 @@
         return;
       }
       if (c0.userId) {
-        settings.conta = Object.assign({}, c0, { logado: false, userId: "" });
+        settings.conta = Object.assign({}, c0, contaLimpa());
         salvarSettings();
+        if (DB) DB.deleteProfilePhoto().catch(function () {});
         c0 = conta();
       }
     }
@@ -2845,11 +3355,13 @@
       $("#tela-login").hidden = true;
       $("#app").hidden = false;
       atualizarAvatar();
+      carregarFotoLocal();
       navegar("biblioteca");
       renderMiniPlayer();
     } else {
       if (c0.logado && !c0.teste) {
-        settings.conta = Object.assign({}, c0, { logado: false, expiraEm: 0 });
+        settings.conta = Object.assign({}, c0, contaLimpa());
+        if (DB) DB.deleteProfilePhoto().catch(function () {});
         salvarSettings();
         $("#tela-login").hidden = false;
         prepararLogin("Sua sessão do Google expirou. Entre de novo para continuar.");

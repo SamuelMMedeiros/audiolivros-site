@@ -64,7 +64,8 @@
     altoContraste: false,
     reduzirAnimacoes: false,
     // Conta
-    conta: { nome: '', email: '', foto: '', teste: false, logado: false, expiraEm: 0, userId: '', provedor: '' }
+    conta: { nome: '', email: '', foto: '', teste: false, logado: false, expiraEm: 0, userId: '', provedor: '',
+      bio: '', cidade: '', nascimento: '', fotoOrigem: '', fotoDriveId: '', fotoGoogle: '', fotoForma: 'circulo', fotoDrivePendente: '' }
   };
 
   var SETTINGS_KEY = 'audiolivros_settings';
@@ -126,7 +127,7 @@
    *   estatisticas   dia         {dia,segundos}  dia = 'AAAA-MM-DD'
    * ------------------------------------------------------------------ */
   var DB_NAME = 'audiolivros';
-  var DB_VERSION = 2;
+  var DB_VERSION = 3;
   var dbPromise = null;
 
   function open() {
@@ -164,6 +165,11 @@
         }
         if (!db.objectStoreNames.contains('originaisArquivo')) {
           db.createObjectStore('originaisArquivo', { keyPath: 'livroId' });
+        }
+        // v3: foto de perfil recortada/comprimida neste aparelho
+        // (cópia local; a principal pode ficar no Drive do usuário).
+        if (!db.objectStoreNames.contains('perfil')) {
+          db.createObjectStore('perfil', { keyPath: 'chave' });
         }
       };
       req.onsuccess = function () {
@@ -505,6 +511,26 @@
         tx.objectStore('originais').delete(livroId);
         tx.objectStore('originaisArquivo').delete(livroId);
       }).then(function () { return true; });
+    },
+
+    /* Foto de perfil (v3): blob já recortado/comprimido pela
+       interface. Fica neste aparelho; com Drive conectado, a cópia
+       principal vai para a pasta escolhida pela pessoa. */
+    getProfilePhoto: function () {
+      return run(['perfil'], 'readonly', function (tx) {
+        return reqPromise(tx.objectStore('perfil').get('foto'));
+      }).then(function (row) { return row && row.blob ? row.blob : null; })
+        .catch(function () { return null; });
+    },
+    putProfilePhoto: function (blob) {
+      return run(['perfil'], 'readwrite', function (tx) {
+        tx.objectStore('perfil').put({ chave: 'foto', blob: blob, atualizadoEm: Date.now() });
+      }).then(function () { return true; });
+    },
+    deleteProfilePhoto: function () {
+      return run(['perfil'], 'readwrite', function (tx) {
+        tx.objectStore('perfil').delete('foto');
+      }).then(function () { return true; }).catch(function () { return false; });
     },
 
     // Todas as estatísticas locais (para sincronizar com a conta).

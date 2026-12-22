@@ -510,3 +510,46 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
   .voz-item .info{flex-basis:calc(100% - 72px)}
   .voz-acoes{flex:1 1 100%}
 }
+
+/* ---------- perfil e editor de foto ---------- */
+.avatar-btn[aria-current="page"]{outline:3px solid var(--primary); outline-offset:2px}
+.avatar-iniciais{font-weight:800; color:var(--on-secondary-container); font-size:1rem}
+.perfil-hero{display:flex; gap:24px; align-items:center; flex-wrap:wrap}
+.perfil-foto-wrap{position:relative; flex:none; width:128px; height:128px}
+.perfil-foto.quadrada{border-radius:28px}
+.perfil-foto{width:128px; height:128px; border-radius:50%; overflow:hidden; padding:0;
+  background:var(--secondary-container); color:var(--on-secondary-container);
+  display:flex; align-items:center; justify-content:center}
+.perfil-foto img{width:100%; height:100%; object-fit:cover; display:block}
+.perfil-foto .msr{font-size:64px}
+.perfil-foto .avatar-iniciais{font-size:2.6rem}
+.perfil-foto-badge{position:absolute; right:0; bottom:0; width:48px; height:48px; border-radius:50%;
+  background:var(--primary); color:var(--on-primary); display:flex; align-items:center; justify-content:center;
+  box-shadow:var(--sombra); border:3px solid var(--surface)}
+.perfil-hero-info{flex:1; min-width:min(280px,100%); display:flex; flex-direction:column; gap:10px; align-items:flex-start}
+.perfil-hero-info h2{font-size:1.7rem; overflow-wrap:anywhere}
+.perfil-hero-info .sub{display:flex; align-items:center; gap:6px; margin:0; overflow-wrap:anywhere}
+.perfil-bio{color:var(--on-surface-variant); white-space:pre-line; overflow-wrap:anywhere}
+.perfil-sair{margin:4px 0 20px}
+.dialogo-editor{width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto}
+.editor-foto{position:relative; width:min(420px,100%); aspect-ratio:1; margin:14px auto; border-radius:var(--raio-m); overflow:hidden; background:var(--surface-2)}
+.editor-foto canvas{width:100%; height:100%; display:block; touch-action:none; cursor:grab}
+.editor-foto canvas:active{cursor:grabbing}
+.editor-mascara{position:absolute; inset:0; pointer-events:none; border:3px solid var(--primary);
+  box-shadow:0 0 0 999px rgba(13,11,30,.55)}
+.editor-mascara.circulo{border-radius:50%}
+.editor-mascara.quadrado{border-radius:18px}
+.editor-previas{display:flex; align-items:center; gap:18px; margin:12px 0; flex-wrap:wrap}
+.editor-previa-grande,.editor-previa-pequena{display:flex; flex-direction:column; align-items:center; gap:4px; color:var(--on-surface-variant); font-size:.82rem}
+.editor-previa-grande canvas{width:96px; height:96px; border-radius:50%}
+.editor-previa-grande.quadrada canvas{border-radius:20px}
+.editor-previa-pequena canvas{width:48px; height:48px; border-radius:50%}
+.editor-previa-nome{display:flex; flex-direction:column; min-width:0}
+.editor-previa-nome small{color:var(--on-surface-variant); overflow-wrap:anywhere}
+.editor-acoes{margin-top:10px}
+@media (max-width:760px){
+  .perfil-hero{flex-direction:column; text-align:center}
+  .perfil-hero-info{align-items:center; text-align:center}
+  .perfil-hero-info .acoes-linha,.perfil-hero-info .etiquetas{justify-content:center}
+  .dialogo-editor{padding:18px}
+}
