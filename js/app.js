@@ -52,6 +52,8 @@
   var busca = { texto: "", status: "todos", colecao: "todas", formato: "todos" };
   var importacao = null;              // {parsed, candidatos, escolhido}
   var vozesCache = null;
+  var vozesAssinatura = "";   // detecta voz nova/tardia (voiceschanged)
+  var vozesTimer = null;
 
   function paginaTamanho() {
     var w = window.innerWidth;
@@ -1121,19 +1123,33 @@
   }
 
   /* ---------------- vozes ---------------- */
+  function assinaturaVozes(lista) {
+    return (lista || []).map(function (v) {
+      return vozId(v) + "|" + (v.disponivel === false ? "0" : "1") +
+        "|" + (v.online ? "online" : v.local ? "local" : "-");
+    }).join(";");
+  }
   async function obterVozes() {
     if (vozesCache) return vozesCache;
     try {
       vozesCache = (Voices && (await (Voices.ready ? Voices.ready() : Voices.list()))) || [];
     }
     catch (e) { vozesCache = []; }
+    vozesAssinatura = assinaturaVozes(vozesCache);
     return vozesCache;
+  }
+  function idiomaVoz(v) {
+    var lang = String(v.idioma || v.lang || "");
+    if (/^pt[-_]BR$/i.test(lang)) return "Português (Brasil)";
+    if (/^pt[-_]PT$/i.test(lang)) return "Português (Portugal)";
+    return lang;
   }
   function vozId(v) { return v.id || v.voiceURI || v.nome || v.name || ""; }
   function vozNome(v) { return v.nome || v.name || "Voz do navegador"; }
   async function renderVozes(main) {
     main.innerHTML =
-      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>Escolha como quer ouvir.</p></div>' +
+      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>Toque em “Ouvir amostra” para testar ' +
+      "cada voz deste navegador e toque na voz para usar na narração.</p></div>" +
       '<p class="aviso">' + icone("shield") +
       "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
       "Voz <b>online</b> pode enviar o texto ao fornecedor da voz e só funciona se você permitir abaixo.</p>" +
@@ -1141,6 +1157,11 @@
       linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
         "Envia o texto narrado ao fornecedor da voz quando a voz escolhida é online. " +
         "Desligado, só vozes locais do aparelho são usadas.") + "</section>" +
+      '<section class="cartao" aria-label="Ritmo e tom da voz"><h2>' + icone("tune") +
+      " Ritmo e tom</h2>" +
+      linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
+      linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (vale na amostra e na narração).", 0.5, 1.5, 0.05, "vezes") +
+      "</section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
       '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
       '<section style="margin-top:26px" aria-label="Vozes futuras"><h2 style="margin-bottom:12px">Em breve</h2>' +
@@ -1161,6 +1182,14 @@
         renderVozes(main);
       });
     });
+    $$("[data-setting-slider]", main).forEach(function (r) {
+      r.addEventListener("input", function () {
+        var chave = r.dataset.settingSlider, valor = Number(r.value);
+        var rotulo = $('[data-valor-de="' + chave + '"]', main);
+        if (rotulo) rotulo.textContent = formatarValor(valor, r.dataset.formato);
+        definirSetting(chave, valor);
+      });
+    });
     var vozes = await obterVozes();
     if (vista !== "vozes") return;
     var alvo = $("#lista-vozes");
@@ -1170,14 +1199,28 @@
       return;
     }
     var disponiveis = vozes.filter(function (v) { return v.tipo !== "futura"; });
+    var reais = disponiveis.filter(function (v) { return vozId(v) !== "navegador-padrao"; });
     var atual = String(settings.vozPadrao || "");
-    if (!disponiveis.length) {
+    if (!reais.length) {
+      // Sem voz em português de verdade: mensagem honesta, sem
+      // fingir uma "voz padrão" testável que não existe.
       alvo.innerHTML = '<div class="vazio">' + icone("volume_up") + "<h2>Nenhuma voz em português</h2>" +
-        "<p>Este navegador não ofereceu voz pt-BR. Instale uma voz em português no aparelho ou tente o Chrome/Edge.</p></div>";
+        "<p>Este navegador não ofereceu nenhuma voz pt-BR para testar. Instale uma voz em " +
+        "português no aparelho (nas configurações de acessibilidade/texto para fala) ou " +
+        "tente o Chrome/Edge. Se uma voz aparecer, esta lista se atualiza sozinha.</p></div>";
       return;
     }
+    var qtdBr = reais.filter(function (v) { return /^pt[-_]BR$/i.test(v.idioma || ""); }).length;
     var nenhumaUtilizavel = disponiveis.every(function (v) { return v.disponivel === false; });
     alvo.innerHTML =
+      '<p class="card-meta">' + reais.length +
+      (reais.length === 1 ? " voz em português" : " vozes em português") +
+      " neste navegador" + (qtdBr ? " (" + qtdBr + " pt-BR, primeiro na lista)" : "") + ".</p>" +
+      (!qtdBr
+        ? '<p class="aviso">' + icone("warning") +
+          "Nenhuma voz pt-BR aqui: as vozes abaixo são de português de outro país " +
+          "e podem soar diferentes do que você espera.</p>"
+        : "") +
       (nenhumaUtilizavel
         ? '<p class="aviso">' + icone("warning") +
           "Nenhuma voz utilizável agora: instale uma voz pt-BR local do aparelho " +
@@ -1190,15 +1233,16 @@
       // só se local; sem voz utilizável, nenhum dos dois (nunca um
       // selo "Local" mentindo para a voz padrão/indisponível).
       var rotuloLocal = v.online ? "Online" : v.local ? "Local" : "Indisponível";
-      var detalhe = [rotuloLocal, v.idioma || v.lang || "", v.genero || "",
-        v.padrao ? "Padrão" : "", v.motivo || ""].filter(Boolean).join(" · ");
+      var detalhe = [rotuloLocal, idiomaVoz(v), v.genero || "",
+        v.padrao && vozId(v) !== "navegador-padrao" ? "Padrão do aparelho" : "",
+        v.motivo || ""].filter(Boolean).join(" · ");
       return '<div class="voz-item" role="radio" tabindex="0" aria-checked="' + (atual === String(id)) +
         '" data-voz="' + esc(id) + '"><span class="voz-icone">' + icone("graphic_eq") + "</span>" +
         '<span class="info"><b>' + esc(vozNome(v)) + "</b><span>" + esc(detalhe || "Voz do navegador") + "</span></span>" +
         '<span class="selo-futuro">' + rotuloLocal + "</span>" +
         (atual === String(id) && v.disponivel !== false ? '<span class="selo-futuro">Em uso</span>' : "") +
-        '<button type="button" class="btn btn-tonal" data-testar-voz="' + esc(id) + '" aria-label="Ouvir prévia de ' +
-        esc(vozNome(v)) + '">' + icone("play_arrow") + " Ouvir</button></div>";
+        '<button type="button" class="btn btn-tonal" data-testar-voz="' + esc(id) + '" aria-label="Ouvir amostra de ' +
+        esc(vozNome(v)) + '">' + icone("play_arrow") + " Ouvir amostra</button></div>";
     }).join("");
     $$("[data-voz]", alvo).forEach(function (item) {
       function escolher() {
@@ -1224,9 +1268,12 @@
     $$("[data-testar-voz]", alvo).forEach(function (b) {
       b.addEventListener("click", function () {
         var estavaTocando = Player && Player.state && Player.state.tocando;
-        var ok = Voices && Voices.preview ? Voices.preview(b.dataset.testarVoz) : false;
-        if (!ok) toast("Prévia indisponível: voz online sem permissão ou sem voz em português local.");
-        else if (estavaTocando) toast("Narração pausada para você ouvir a prévia.");
+        var ok = Voices && Voices.preview
+          ? Voices.preview(b.dataset.testarVoz, function (msg) { toast(msg); })
+          : false;
+        if (!ok) toast("Amostra indisponível: voz online sem permissão ou voz que sumiu do navegador.");
+        else if (ok === "parada") toast("Amostra parada.");
+        else if (estavaTocando) toast("Narração pausada para você ouvir a amostra.");
       });
     });
   }
@@ -1522,23 +1569,28 @@
     try { await DB.putBook(livro); } catch (e) { /* segue tocando */ }
     capitulosPlayer = null;
     var tocando = Player.play(livro, cap, fra);
-    if (tocando && tocando.then) {
-      tocando.then(function (ok) {
-        if (!ok) return;
-        if (livro.velocidade) Player.setSpeed(Number(livro.velocidade));
-        else if (settings.velocidadePadrao) Player.setSpeed(Number(settings.velocidadePadrao));
-      }).catch(function (e) {
-        toast(e && e.message ? e.message : "Não consegui começar a narração.");
-      });
-    }
     // sonoPadrao = 0 desliga um timer anterior ao começar a ouvir.
     var sono = Number(settings.sonoPadrao);
     Player.setSleep(sono === 0 || !isFinite(sono) ? null : sono);
-    abrirPlayer();
+    // Abrir o player só quando o play resolver: abrir antes montava
+    // uma tela vazia em tela cheia (state.bookId ainda null), sem
+    // botão de saída, e ninguém renderizava depois — parecia
+    // congelado no primeiro play da sessão. A velocidade já é
+    // aplicada dentro do play(); setSpeed aqui só reiniciava a voz.
+    if (tocando && tocando.then) {
+      tocando.then(function (ok) {
+        if (ok) abrirPlayer();
+      }).catch(function (e) {
+        toast(e && e.message ? e.message : "Não consegui começar a narração.");
+      });
+    } else {
+      abrirPlayer();
+    }
   }
   function abrirPlayer() {
-    playerAberto = true;
     renderPlayer();
+    if (!$("#player").firstChild) { playerAberto = false; return; }
+    playerAberto = true;
     $("#player").hidden = false;
     document.body.style.overflow = "hidden";
     var fechar = $("#player-fechar");
@@ -1650,6 +1702,7 @@
     var p = Player.play(l, destino, 0);
     if (p && p.catch) p.catch(function () { toast("Não há capítulo nessa direção."); });
   }
+  var janelaInicio = 0, janelaFim = 0, fraseDestacada = -1;
   async function renderAcompanhar() {
     var alvo = $("#acompanhar-texto");
     if (!alvo) return;
@@ -1664,17 +1717,36 @@
       alvo.innerHTML = "<p>Texto do capítulo indisponível.</p>";
       return;
     }
-    alvo.innerHTML = cap.frases.map(function (f, i) {
-      return '<span class="frase' + (i === (st.frase || 0) ? " atual" : "") +
-        '" data-frase="' + i + '" tabindex="0" role="button" aria-label="Ouvir a partir desta frase">' +
+    // Janela de frases: capítulo gigante não vira dezenas de
+    // milhares de spans/listeners (congelava o celular). Mostra
+    // ±150 frases em volta da atual; a janela recentraliza quando
+    // a narração chega perto da borda (atualizarPlayerLeve).
+    var atual = st.frase || 0;
+    var JANELA = 150;
+    janelaInicio = Math.max(0, atual - JANELA);
+    janelaFim = Math.min(cap.frases.length, atual + JANELA + 1);
+    fraseDestacada = atual;
+    alvo.innerHTML = cap.frases.slice(janelaInicio, janelaFim).map(function (f, k) {
+      var i = janelaInicio + k;
+      return '<span class="frase' + (i === atual ? " atual" : "") +
+        '" data-frase="' + i + '"' + (i === atual ? ' tabindex="0"' : "") +
+        ' role="button" aria-label="Ouvir a partir desta frase">' +
         esc(f) + "</span> ";
     }).join("");
-    $$("[data-frase]", alvo).forEach(function (el) {
-      el.addEventListener("click", function () { Player.seekSentence(Number(el.dataset.frase)); });
-      el.addEventListener("keydown", function (e) {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); Player.seekSentence(Number(el.dataset.frase)); }
+    if (!alvo.dataset.delegado) {
+      alvo.dataset.delegado = "1";
+      alvo.addEventListener("click", function (e) {
+        var el = e.target.closest("[data-frase]");
+        if (el) Player.seekSentence(Number(el.dataset.frase));
       });
-    });
+      alvo.addEventListener("keydown", function (e) {
+        var el = e.target.closest("[data-frase]");
+        if (el && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          Player.seekSentence(Number(el.dataset.frase));
+        }
+      });
+    }
     rolarParaFraseAtual(false);
   }
   function rolarParaFraseAtual(suave) {
@@ -1717,15 +1789,23 @@
         (st.sonoFimCapitulo ? " · fim do capítulo"
           : st.sonoRestanteMs ? " · " + Math.ceil(st.sonoRestanteMs / 60000) + " min" : "");
     }
-    // destaque da frase (remonta o texto só se trocou de capítulo)
+    // Destaque só quando a frase muda: o ticker do sono emite 1x/s
+    // e varrer/rolar o capítulo inteiro a cada segundo travava a
+    // tela. Toggle só na frase anterior e na atual.
     var texto = $("#acompanhar-texto");
-    if (texto) {
-      var frases = $$("[data-frase]", texto);
+    if (texto && (st.frase || 0) !== fraseDestacada) {
       var capAtual = capitulosPlayer && capitulosPlayer[st.capitulo || 0];
-      if (!frases.length || (capAtual && frases.length !== (capAtual.frases || []).length)) {
+      var totalCap = capAtual ? (capAtual.frases || []).length : 0;
+      if (!texto.firstChild || !totalCap ||
+          (janelaInicio > 0 && (st.frase || 0) < janelaInicio + 20) ||
+          (st.frase || 0) > janelaFim - 21 && janelaFim < totalCap) {
         renderAcompanhar();
       } else {
-        frases.forEach(function (el, i) { el.classList.toggle("atual", i === (st.frase || 0)); });
+        var anterior = texto.querySelector('[data-frase="' + fraseDestacada + '"]');
+        if (anterior) anterior.classList.remove("atual");
+        var nova = texto.querySelector('[data-frase="' + (st.frase || 0) + '"]');
+        if (nova) nova.classList.add("atual");
+        fraseDestacada = st.frase || 0;
         if (settings.destaqueFrase !== false) rolarParaFraseAtual(true);
       }
     }
@@ -1996,6 +2076,22 @@
       onState: aoMudarPlayer,
       onError: function (msg) { toast(msg); }
     });
+    // Vozes podem chegar tarde (voiceschanged): limpa o cache e, se
+    // a tela de Vozes estiver aberta e a lista mudou de verdade,
+    // atualiza a lista sem o usuário recarregar a página.
+    if (Voices && Voices.onChange) {
+      Voices.onChange(function (lista) {
+        var assinatura = assinaturaVozes(lista);
+        if (assinatura === vozesAssinatura) return;
+        vozesAssinatura = assinatura;
+        vozesCache = null;
+        if (vista !== "vozes") return;
+        clearTimeout(vozesTimer);
+        vozesTimer = setTimeout(function () {
+          if (vista === "vozes" && !$("#app").hidden) renderVozes($("#conteudo"));
+        }, 300);
+      });
+    }
     var c0 = conta();
     // Sessão Google restaurada só vale até o exp do JWT; expirada (ou
     // sem expiração conhecida) = deslogado, sem fingir sessão eterna.

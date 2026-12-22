@@ -378,12 +378,12 @@ html[data-modo-carro="1"] .passo-btn{width:96px; height:96px}
   background:rgba(255,255,255,.08); backdrop-filter:blur(8px); transition:transform .35s var(--mola),background-color .2s}
 .player-chip:active{transform:scale(.92)}
 .player-chip.ativo{background:#fff; color:#241d5e}
-.acompanhar{width:100%; background:rgba(12,10,32,.55); border:1px solid rgba(255,255,255,.22);
-  border-radius:var(--raio-g); padding:18px 20px; backdrop-filter:blur(14px)}
+.acompanhar{width:100%; background:rgba(12,10,32,.72); border:1px solid rgba(255,255,255,.22);
+  border-radius:var(--raio-g); padding:18px 20px}
 .acompanhar-cabeca{display:flex; align-items:center; gap:9px; font-weight:700; margin-bottom:10px}
 .acompanhar-cabeca .msr{font-size:21px}
 .acompanhar-texto{max-height:264px; overflow-y:auto; font-family:var(--fonte-leitura);
-  font-size:calc(1.14rem*var(--escala-leitura,1)); line-height:1.75; padding-right:6px; scroll-behavior:smooth}
+  font-size:calc(1.14rem*var(--escala-leitura,1)); line-height:1.75; padding-right:6px}
 html[data-fonte-leitura="sans"] .acompanhar-texto{font-family:var(--fonte)}
 html[data-sepia="1"] .acompanhar{background:#f3e7cf; color:#43351f; border-color:#d9c69c}
 /* Frase clicável com alvo de toque >= 48px de altura (inline-block
@@ -393,7 +393,7 @@ html[data-sepia="1"] .acompanhar{background:#f3e7cf; color:#43351f; border-color
   transition:background-color .3s,color .3s}
 .frase:hover{background:rgba(255,255,255,.18)}
 html[data-sepia="1"] .frase:hover{background:rgba(120,85,30,.18)}
-.frase.atual{background:var(--primary); color:var(--on-primary); font-weight:600}
+.frase.atual{background:var(--primary); color:var(--on-primary); box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}
 html[data-destaque-frase="0"] .frase.atual{background:transparent; color:inherit; text-decoration:underline 3px var(--tertiary)}
 .desfoque-linha{width:100%; display:flex; align-items:center; gap:14px; font-weight:600}
 .desfoque-linha .msr{font-size:21px}
@@ -448,6 +448,11 @@ html[data-tema="escuro"] .toast{background:#ece9fb; color:#17142b}
   .mini-ocultar-celular{display:none !important}
   .toasts{bottom:calc(var(--mini-altura) + var(--nav-altura) + 56px)}
   .detalhe-hero{gap:20px}
+  /* voz testável no celular: nome/detalhe em cima, amostra embaixo
+     ocupando a largura (alvo grande, sem espremer os selos) */
+  .voz-item{flex-wrap:wrap; gap:12px}
+  .voz-item .info{flex:1 1 170px}
+  .voz-item .btn{flex:1 1 100%; min-height:48px}
   /* setinhas visíveis também no celular, com o próximo card cortado
      na borda (peek) indicando que dá para rolar */
   .setas{display:flex}

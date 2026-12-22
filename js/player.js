@@ -47,6 +47,7 @@
   var VOICE_CREATED_ID = 'voicestudio-criada';   // mesmo id do app Android
   var VOICE_CLONED_ID = 'voicestudio-clonada';   // mesmo id do app Android
   var SAMPLE_TEXT = 'Olá. Esta é a voz que vai ler os seus livros.';
+  var previewId = null; // voz cuja amostra está tocando (toque de novo para parar)
   // Estimativa de leitura pt-BR a 1x, para skip por segundos e duração.
   var CHARS_PER_SECOND = 14;
 
@@ -64,6 +65,54 @@
 
   function isPortuguese(voice) {
     return /^pt([-_]|$)/i.test(voice.lang || '');
+  }
+  function isBrazilian(voice) {
+    return /^pt[-_]BR$/i.test(String(voice.lang || '').trim());
+  }
+  function normalizedLang(voice) {
+    var lang = String(voice.lang || '').replace('_', '-');
+    return lang ? lang.replace(/-([a-z]{2})$/i, function (_, r) {
+      return '-' + r.toUpperCase();
+    }) : 'pt-BR';
+  }
+  // Nome claro para testar: "Microsoft Maria - Portuguese (Brazil)"
+  // vira "Maria (Microsoft)"; "Google português do Brasil" vira
+  // "Português do Brasil (Google)". O nome original fica em
+  // nomeOriginal, para conferência.
+  function friendlyVoiceName(voice) {
+    var raw = String(voice.name || '').trim();
+    if (!raw) return 'Voz do navegador';
+    var provider = '';
+    var name = raw
+      .replace(/\s*[-–]\s*(Portuguese|Português|Portugues)\b.*$/i, '')
+      .replace(/\s*\((Brazil|Brasil|Portugal)\)\s*$/i, '')
+      .trim();
+    var m = name.match(/^(Microsoft|Google|Apple|Amazon|Samsung)\s+(.+)$/i);
+    if (m) {
+      provider = m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase();
+      name = m[2].trim();
+    }
+    name = name.replace(/\s+Online\s*\(Natural\)$/i, ' Natural')
+      .replace(/\s*\(Natural\)$/i, ' Natural').trim();
+    if (/^portugu[eê]s do brasil$/i.test(name)) name = 'Português do Brasil';
+    if (!name) name = raw;
+    return provider ? name + ' (' + provider + ')' : name;
+  }
+  // pt-BR primeiro, local antes de online, padrão do sistema na
+  // frente e nome em ordem alfabética; sem duplicar a mesma voz.
+  function portugueseVoices() {
+    var seen = {};
+    return browserVoices().filter(isPortuguese).filter(function (v) {
+      var key = (v.voiceURI || v.name || '') + '|' + normalizedLang(v);
+      if (seen[key]) return false;
+      seen[key] = true;
+      return true;
+    }).sort(function (a, b) {
+      return (isBrazilian(b) - isBrazilian(a)) ||
+        ((b.localService === true) - (a.localService === true)) ||
+        (!!b.default - !!a.default) ||
+        friendlyVoiceName(a).localeCompare(friendlyVoiceName(b), 'pt-BR');
+    });
   }
 
   function onlineAllowed() {
@@ -111,8 +160,7 @@
   var Voices = {
     // Vozes pt do navegador + futuras honestas (indisponíveis, com motivo).
     list: function () {
-      var pt = browserVoices().filter(isPortuguese);
-      var usable = pt.filter(voiceUsable);
+      var pt = portugueseVoices();
       // A entrada "padrão" é rotulada pela voz que findVoice realmente
       // escolheria para ela (mesma regra do play/prévia) — nunca um
       // selo Local para uma voz online, nem Local sem voz utilizável.
@@ -129,8 +177,8 @@
         tipo: 'navegador',
         motivo: escolhida
           ? (escolhidaLocal
-              ? 'Local — usa "' + escolhida.name + '"; o texto não sai do aparelho.'
-              : 'Online — usa "' + escolhida.name + '"; o texto narrado pode ir ' +
+              ? 'Local — usa "' + friendlyVoiceName(escolhida) + '"; o texto não sai do aparelho.'
+              : 'Online — usa "' + friendlyVoiceName(escolhida) + '"; o texto narrado pode ir ' +
                 'ao fornecedor da voz (permitido por você).')
           : noVoiceMessage()
       }];
@@ -138,8 +186,9 @@
         var local = v.localService === true;
         list.push({
           id: v.voiceURI || v.name,
-          nome: v.name,
-          idioma: v.lang,
+          nome: friendlyVoiceName(v),
+          nomeOriginal: v.name,
+          idioma: normalizedLang(v),
           padrao: !!v.default,
           local: local,
           online: !local,
@@ -173,41 +222,93 @@
       return list;
     },
 
-    // As vozes do navegador carregam de forma assíncrona; ready() espera.
+    // As vozes do navegador carregam de forma assíncrona; ready()
+    // espera até aparecer uma voz em português (a lista inicial pode
+    // vir vazia ou só com outras línguas), com teto de 2s para não
+    // travar o play num aparelho sem voz pt.
     ready: function () {
       if (!synth) return Promise.resolve(Voices.list());
-      if (browserVoices().length) return Promise.resolve(Voices.list());
+      if (portugueseVoices().length) return Promise.resolve(Voices.list());
       return new Promise(function (resolve) {
         var done = false;
         var finish = function () {
-          if (!done) { done = true; resolve(Voices.list()); }
+          if (done) return;
+          done = true;
+          if (synth.removeEventListener) {
+            synth.removeEventListener('voiceschanged', check);
+          }
+          resolve(Voices.list());
         };
-        synth.addEventListener('voiceschanged', finish, { once: true });
+        var check = function () {
+          if (portugueseVoices().length) finish();
+        };
+        if (synth.addEventListener) synth.addEventListener('voiceschanged', check);
         setTimeout(finish, 2000);
       });
     },
 
-    // Prévia nunca mata a narração em silêncio: se um livro está
-    // tocando, ele pausa de verdade (estado refletido na interface).
-    preview: function (id) {
+    // Avisa quando o navegador entrega vozes novas/tardias
+    // (voiceschanged), para a tela de Vozes se atualizar sozinha.
+    // Devolve a função para cancelar a inscrição.
+    onChange: function (callback) {
+      if (!synth || !synth.addEventListener || typeof callback !== 'function') {
+        return function () {};
+      }
+      var handler = function () { callback(Voices.list()); };
+      synth.addEventListener('voiceschanged', handler);
+      return function () {
+        if (synth.removeEventListener) {
+          synth.removeEventListener('voiceschanged', handler);
+        }
+      };
+    },
+
+    // Amostra ("Ouvir amostra") nunca mata a narração em silêncio:
+    // se um livro está tocando, ele pausa de verdade (estado
+    // refletido na interface). Tocar de novo na mesma voz para a
+    // amostra (retorna 'parada'). Voz específica que sumiu ou é
+    // online sem consentimento retorna false — nunca toca outra
+    // voz fingindo ser a escolhida. Erro assíncrono da fala vai
+    // para onError, se informado.
+    preview: function (id, onError) {
       if (!synth) return false;
       if (id === VOICE_CREATED_ID || id === VOICE_CLONED_ID) return false;
       var s = settings();
       var wanted = id || s.vozPadrao;
-      if (wanted && wanted !== VOICE_DEFAULT_ID) {
-        var exact = browserVoices().filter(function (v) {
+      if (previewId === wanted && (synth.speaking || synth.pending)) {
+        previewId = null;
+        synth.cancel();
+        return 'parada';
+      }
+      var voice;
+      // Estrito só quando a voz foi pedida pelo id (botão da lista);
+      // sem id, vale a voz salva com o fallback da narração.
+      if (id && wanted !== VOICE_DEFAULT_ID) {
+        voice = browserVoices().filter(function (v) {
           return v.voiceURI === wanted || v.name === wanted;
         })[0];
-        if (exact && !voiceUsable(exact)) return false; // online sem consentimento
+        if (!voice || !voiceUsable(voice)) return false;
+      } else {
+        voice = findVoice(wanted);
+        if (!voice) return false;
       }
-      var voice = findVoice(wanted);
-      if (!voice) return false;
       if (state.tocando) pauseInternal(), saveProgress(), emit();
       var utterance = new SpeechSynthesisUtterance(SAMPLE_TEXT);
       utterance.voice = voice;
       utterance.lang = voice.lang;
       utterance.rate = clamp(Number(s.ritmoVoz) || 1, 0.5, 2);
       utterance.pitch = clamp(Number(s.tomVoz) || 1, 0, 2);
+      utterance.onend = function () {
+        if (previewId === wanted) previewId = null;
+      };
+      utterance.onerror = function (event) {
+        if (previewId === wanted) previewId = null;
+        if (event && (event.error === 'interrupted' || event.error === 'canceled')) return;
+        if (typeof onError === 'function') {
+          onError('A amostra não tocou. Confira o volume e tente de novo.');
+        }
+      };
+      previewId = wanted;
       synth.cancel();
       synth.speak(utterance);
       return true;
@@ -295,10 +396,15 @@
   function prepareAhead() {
     var ahead = Math.max(0, Number(settings().capitulosFrente) || 0);
     var normalize = A.Text ? A.Text.normalizeForSpeech : function (s) { return s; };
+    // Janela curta, não capítulos inteiros: normalizar milhares de
+    // frases de uma vez bloqueava a tela ao dar play. O resto é
+    // normalizado sob demanda em speakCurrent (frase a frase).
     for (var c = state.capitulo; c <= Math.min(chapters.length - 1, state.capitulo + ahead); c++) {
       var ch = chapters[c];
       if (!ch) continue;
-      for (var f = 0; f < ch.frases.length; f++) {
+      var inicio = c === state.capitulo ? state.frase : 0;
+      var fim = Math.min(ch.frases.length, inicio + 120);
+      for (var f = inicio; f < fim; f++) {
         var key = c + ':' + f;
         if (!prepared.has(key)) prepared.set(key, normalize(ch.frases[f]));
       }
@@ -379,23 +485,32 @@
     keepAliveInterval = null;
   }
 
+  var fastEnds = 0;       // onend rápido demais seguidos (freio)
+  var lastSaveAt = 0;     // throttle do saveProgress por frase
+  function saveProgressThrottled() {
+    var now = Date.now();
+    if (now - lastSaveAt >= 5000) { lastSaveAt = now; saveProgress(); }
+  }
+
   function speakCurrent() {
     var ch = currentChapter();
     if (!synth || !ch || state.frase >= ch.frases.length) {
       advanceChapterOrFinish();
       return;
     }
-    var gen = ++generation;
     var s = settings();
-    var key = state.capitulo + ':' + state.frase;
     var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
-    var text = prepared.get(key) || normalize(ch.frases[state.frase]);
-    if (!text || !/[A-Za-zÀ-ÿ0-9]/.test(text)) {
-      // Frase só de pontuação: pula sem falar.
+    // Frase só de pontuação: pula em laço (recursão estourava a
+    // pilha com milhares de fragmentos seguidos).
+    var text = '';
+    while (state.frase < ch.frases.length) {
+      var key = state.capitulo + ':' + state.frase;
+      text = prepared.get(key) || normalize(ch.frases[state.frase]);
+      if (text && /[A-Za-zÀ-ÿ0-9]/.test(text)) break;
       state.frase++;
-      speakCurrent();
-      return;
     }
+    if (state.frase >= ch.frases.length) { advanceChapterOrFinish(); return; }
+    var gen = ++generation;
     var voice = findVoice((book && book.vozId) || s.vozPadrao);
     if (!voice) { failVoice(noVoiceMessage()); return; }
     var utterance = new SpeechSynthesisUtterance(text);
@@ -404,11 +519,27 @@
     utterance.rate = clamp(state.velocidade * (Number(s.ritmoVoz) || 1), 0.5, 3);
     utterance.pitch = clamp(Number(s.tomVoz) || 1, 0, 2);
     utterance.volume = sleepVolume();
+    var startedAt = Date.now();
     utterance.onend = function () {
       if (gen !== generation || !state.tocando) return;
       consecutiveErrors = 0;
+      // Freio: voz que "termina" frase longa em <300ms repetido não
+      // está narrando (cancel/speak do Chrome Android faz isso) —
+      // sem freio, o livro inteiro passa em segundos saturando a UI.
+      if (Date.now() - startedAt < 300 && text.length > 40) {
+        fastEnds++;
+        if (fastEnds >= 3) {
+          fastEnds = 0;
+          failVoice('A voz não conseguiu narrar neste navegador e a ' +
+            'leitura parou para não travar. Toque em tocar de novo ou ' +
+            'troque a voz em Vozes.');
+          return;
+        }
+      } else {
+        fastEnds = 0;
+      }
       state.frase++;
-      saveProgress();
+      saveProgressThrottled();
       if (state.frase >= ch.frases.length) advanceChapterOrFinish();
       else { emit(); speakCurrent(); }
     };
@@ -598,6 +729,7 @@
         prepareAhead();
         generation++;
         consecutiveErrors = 0;
+        fastEnds = 0;
         state.erro = '';
         synth.cancel();
         startKeepAlive();
@@ -615,6 +747,7 @@
       }
       // Retoma relendo a frase atual do começo (limite da Web Speech).
       consecutiveErrors = 0;
+      fastEnds = 0;
       state.erro = '';
       startKeepAlive();
       speakCurrent();
@@ -685,7 +818,9 @@
 
     // Velocidade por livro: salva no livro e vale já na frase atual.
     setSpeed: function (v) {
-      state.velocidade = clamp(Number(v) || 1, 0.5, 3);
+      var nova = clamp(Number(v) || 1, 0.5, 3);
+      if (nova === state.velocidade) return; // sem reiniciar a voz à toa
+      state.velocidade = nova;
       saveProgress();
       restartIfPlaying();
     },
