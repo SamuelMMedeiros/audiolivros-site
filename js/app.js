@@ -1393,7 +1393,18 @@
       "do projeto aberto Piper; motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
       "(GPL-3.0). Nenhuma voz é clone de ninguém.</p></section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
-      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>";
+      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
+      '<section style="margin-top:26px" aria-label="Recursos futuros"><h2 style="margin-bottom:12px">Em breve</h2>' +
+      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("record_voice_over") + "</span>" +
+      '<span class="info"><b>Voz criada</b><span>Recurso futuro: uma voz personalizada para narrar seus livros. ' +
+      "Enquanto isso, as vozes acima já narram tudo.</span></span>" +
+      '<span class="selo-futuro">Em breve</span></div>' +
+      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("mic") + "</span>" +
+      '<span class="info"><b>Minha voz</b><span>Recurso futuro: narrar com a sua própria voz, ' +
+      "gravada e autorizada por você.</span></span>" +
+      '<span class="selo-futuro">Em breve</span></div>' +
+      '<p class="aviso">' + icone("shield") +
+      "Sua voz só é gravada e usada com a sua autorização.</p></section>";
     $$("[data-setting-switch]", main).forEach(function (b) {
       b.addEventListener("click", function () {
         var chave = b.dataset.settingSwitch;
@@ -2011,7 +2022,8 @@
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho).</p>") +
+        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho). " +
+        "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
         [["mostrarContinuar", "Prateleira “Continuar ouvindo”"], ["mostrarQuero", "Prateleira “Quero ouvir”"],

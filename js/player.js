@@ -219,6 +219,16 @@
           });
         });
       }
+      list.push({
+        id: VOICE_CREATED_ID, nome: 'Voz criada', idioma: 'pt-BR',
+        padrao: false, disponivel: false, tipo: 'futura',
+        motivo: 'Recurso futuro: uma voz personalizada para narrar seus livros.'
+      });
+      list.push({
+        id: VOICE_CLONED_ID, nome: 'Minha voz', idioma: 'pt-BR',
+        padrao: false, disponivel: false, tipo: 'futura',
+        motivo: 'Recurso futuro: narrar com a sua própria voz, gravada e autorizada por você.'
+      });
       return list;
     },
 

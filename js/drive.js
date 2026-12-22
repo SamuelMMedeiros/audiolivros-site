@@ -191,7 +191,7 @@
               if (!doc) { reject(new Error('Nenhuma pasta escolhida.')); return; }
               if (doc.driveId) {
                 reject(new Error(
-                  'Pasta em drive compartilhado não entra nesta versão. ' +
+                  'Pasta em drive compartilhado é um recurso futuro. ' +
                   'Escolha uma pasta do seu Drive pessoal.'));
                 return;
               }

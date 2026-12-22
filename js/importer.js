@@ -883,7 +883,7 @@
       }, 0);
       if (!numPages || totalChars / numPages < MIN_USEFUL_CHARS_PER_PAGE) {
         throw new Error('Este PDF parece escaneado (imagem, sem texto). ' +
-          'Use um PDF com texto selecionável ou um EPUB.');
+          'A leitura de PDF escaneado é um recurso futuro; por enquanto, use um PDF com texto selecionável ou um EPUB.');
       }
       var pages = cleanPages(pagesLines);
       var isbn = '';
