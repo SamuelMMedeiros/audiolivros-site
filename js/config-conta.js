@@ -15,7 +15,7 @@
  */
 window.AUDIOLIVROS_CONFIG = {
   conta: {
-    ativo: false,
+    ativo: true,
     // Projeto Supabase reaproveitado (plano gratuito: 2 projetos
     // ativos, já usados). Tabelas prefixadas audiolivros_*.
     supabaseUrl: 'https://qylarruacgxljiwbdoxo.supabase.co',
@@ -26,10 +26,10 @@ window.AUDIOLIVROS_CONFIG = {
     clientId: '49500000098-rsd0deedf7sjfmts86n62ecjbhh6072p.apps.googleusercontent.com'
   },
   drive: {
-    ativo: false,
+    ativo: true,
     // Preencher na ativação: chave pública restrita do Picker e
     // número do projeto Google Cloud (setAppId do Picker).
-    pickerApiKey: '',
-    appId: ''
+    pickerApiKey: 'AIzaSyDe_ArQWGwkc5S4gfmtf24imjeJczXhKjc',
+    appId: '49500000098'
   }
 };
