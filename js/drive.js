@@ -89,7 +89,7 @@
   // Pede o token (popup do Google). Só a partir de um toque da
   // pessoa — nunca sozinho ao abrir a página.
   function conectar(emailHint) {
-    if (!ativo()) return Promise.reject(new Error('Backup no Drive ainda não configurado neste site.'));
+    if (!ativo()) return Promise.reject(new Error('Não foi possível conectar ao Drive agora. Tente de novo.'));
     return garantirGis().then(function () {
       return new Promise(function (resolve, reject) {
         tokenClient = google.accounts.oauth2.initTokenClient({

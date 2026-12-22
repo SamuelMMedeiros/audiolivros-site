@@ -162,7 +162,7 @@
   }
 
   var Voices = {
-    // Vozes pt do navegador + futuras honestas (indisponíveis, com motivo).
+    // Vozes pt do navegador e neurais do aparelho.
     list: function () {
       var pt = portugueseVoices();
       // A entrada "padrão" é rotulada pela voz que findVoice realmente
@@ -219,24 +219,6 @@
           });
         });
       }
-      list.push({
-        id: VOICE_CREATED_ID,
-        nome: 'Voz criada (VoiceStudio)',
-        idioma: 'pt-BR',
-        padrao: false,
-        disponivel: false,
-        tipo: 'futura',
-        motivo: 'Disponível quando houver um computador para criar a voz no VoiceStudio.'
-      });
-      list.push({
-        id: VOICE_CLONED_ID,
-        nome: 'Minha voz (clonada)',
-        idioma: 'pt-BR',
-        padrao: false,
-        disponivel: false,
-        tipo: 'futura',
-        motivo: 'Futuro, e só com o seu consentimento explícito.'
-      });
       return list;
     },
 

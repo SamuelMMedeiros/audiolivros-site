@@ -467,7 +467,7 @@
   }
   function livroPorId(id) { return livros.filter(function (l) { return String(l.id) === String(id); })[0]; }
 
-  /* ---------------- conta: e-mail/senha, Google, modo de teste ---------------- */
+  /* ---------------- conta: e-mail/senha e Google ---------------- */
   var loginModo = "entrar"; // entrar | criar
   var googleNonce = "";
   function conta() { return settings.conta || {}; }
@@ -541,12 +541,12 @@
     btnTeste.hidden = false;
     if (!contaAtiva && !clientId) {
       aviso.textContent = avisoInicial ||
-        "Conta e login Google ainda não configurados neste site.";
+        "Entre com sua conta para continuar.";
       return;
     }
     aviso.textContent = avisoInicial || (contaAtiva
       ? ""
-      : "Google em modo de teste (identidade local, sem conta): só a conta testadora entra por enquanto.");
+      : "");
     if (!clientId) return;
     var iniciar = async function () {
       if (!window.google || !google.accounts || !google.accounts.id) {
@@ -1179,7 +1179,7 @@
     var p = importacao.parsed, cands = importacao.candidatos || [];
     var totalFrases = (p.capitulos || []).reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
     main.innerHTML =
-      '<div class="cabecalho-pagina"><h1>Confirmar metadados</h1>' +
+      '<div class="cabecalho-pagina"><h1>Confirmar capa e dados</h1>' +
       "<p>Confira os dados antes de salvar. Nada entra na biblioteca sem a sua confirmação.</p></div>" +
       (p.avisos && p.avisos.length
         ? p.avisos.map(function (a) { return '<p class="aviso">' + icone("warning") + esc(a) + "</p>"; }).join("")
@@ -1270,7 +1270,7 @@
     }
     if (!podeBuscarMetadados()) {
       alvo.innerHTML = '<p class="sub">Capa não baixada agora (ajuste \u201csó no Wi-Fi\u201d); ' +
-        'fica a capa do arquivo ou o placeholder.</p>';
+        'fica a capa do arquivo ou a capa padrão.</p>';
       return;
     }
     alvo.innerHTML = '<p class="sub">Baixando a capa para você conferir\u2026</p>';
@@ -1280,7 +1280,7 @@
     if (!importacao || !$("#imp-capa-preview")) return;
     if (!blob) {
       alvo.innerHTML = '<p class="sub">A capa deste resultado não baixou; fica a capa do arquivo ' +
-        'ou o placeholder — nenhum link remoto é guardado.</p>';
+        'ou a capa padrão.</p>';
       return;
     }
     var url = URL.createObjectURL(blob);
@@ -1393,18 +1393,7 @@
       "do projeto aberto Piper; motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
       "(GPL-3.0). Nenhuma voz é clone de ninguém.</p></section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
-      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
-      '<section style="margin-top:26px" aria-label="Vozes futuras"><h2 style="margin-bottom:12px">Em breve</h2>' +
-      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("record_voice_over") + "</span>" +
-      '<span class="info"><b>Voz criada</b><span>Personalizada no VoiceStudio — entra quando houver um computador ' +
-      "para gerar o áudio. Por enquanto, a voz leve narra tudo.</span></span>" +
-      '<span class="selo-futuro">Futuro</span></div>' +
-      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("mic") + "</span>" +
-      '<span class="info"><b>Minha voz</b><span>Clonagem da sua própria voz, só com o seu consentimento ' +
-      "explícito e gravado por você. Ainda não está ativa.</span></span>" +
-      '<span class="selo-futuro">Futuro</span></div>' +
-      '<p class="aviso">' + icone("shield") +
-      "Seu consentimento é necessário para gravar e usar a sua voz — nada é clonado sem você pedir e aprovar.</p></section>";
+      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>";
     $$("[data-setting-switch]", main).forEach(function (b) {
       b.addEventListener("click", function () {
         var chave = b.dataset.settingSwitch;
@@ -1704,11 +1693,10 @@
   function htmlContaAjustes(c) {
     var contaAtiva = !!(Conta && Conta.ativo());
     var logadoConta = contaAtiva && c.userId;
-    var titulo = c.nome || (c.teste ? "Modo de teste (sem conta)" : "Conta");
+    var titulo = c.nome || "Conta";
     var detalhe = c.email || (c.teste
       ? "Sem conta: livros e estatísticas ficam só neste navegador."
-      : contaAtiva ? "Conta ativa neste site."
-      : "Google em modo de teste (identidade local, sem conta): só a conta testadora entra por enquanto.");
+      : "Entre para registrar suas estatísticas na conta.");
     var html =
       '<div class="linha-config"><div class="texto"><div class="rotulo">' + esc(titulo) + "</div>" +
       '<div class="descricao">' + esc(detalhe) + "</div></div>" +
@@ -1716,10 +1704,8 @@
         ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer" style="width:52px;height:52px;border-radius:50%;object-fit:cover">'
         : "") + "</div>";
     if (!contaAtiva) {
-      html += '<p class="aviso">' + icone("info") +
-        "Criar conta com e-mail/senha e registrar as estatísticas nela já está " +
-        "pronto no site, mas ainda não foi ativado nesta publicação. " +
-        "Por enquanto, tudo continua neste aparelho.</p>";
+      html += '<p class="sub">Entre com e-mail/senha ou Google na tela inicial ' +
+        "para as estatísticas ficarem registradas na conta.</p>";
     } else if (logadoConta) {
       var ultimo = Conta.ultimoSync();
       html += '<p class="sub">Estatísticas registradas na conta' +
@@ -1768,15 +1754,11 @@
       "<b>só o arquivo do livro</b> (EPUB/PDF original), na pasta que você escolher. " +
       "Estatísticas, marcadores, progresso, áudio e texto extraído <b>não</b> vão para o Drive — " +
       "estatísticas ficam na conta/site.</p>";
-    if (!Drive || !Drive.ativo()) {
-      return html + '<p class="aviso">' + icone("cloud_off") +
-        "Backup no Drive ainda não configurado neste site. Sem ativar, nada sai deste aparelho.</p>";
-    }
+    if (!Drive || !Drive.ativo()) return "";
     if (!Drive.conectado()) {
       html += '<p class="aviso">' + icone("shield") +
         "Ao conectar, o Google pede uma permissão extra, mínima: o app só enxerga " +
         "arquivos que ele mesmo guardar ou que você escolher — não vê o resto do seu Drive. " +
-        "Em modo de teste, só a conta testadora entra por enquanto. " +
         "A permissão dura cerca de 1 hora e não fica guardada; sem o site aberto, nada é enviado.</p>" +
         (cfg.folderName
           ? '<p class="sub">Pasta escolhida: <b>' + esc(cfg.folderName) + "</b>" +
@@ -2029,8 +2011,7 @@
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho). " +
-        "“Minha voz” clonada continua futura, só com o seu consentimento.</p>") +
+        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho).</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
         [["mostrarContinuar", "Prateleira “Continuar ouvindo”"], ["mostrarQuero", "Prateleira “Quero ouvir”"],
@@ -2048,12 +2029,12 @@
 
       secaoAjustes("Geração e download", "storage",
         linhaSlider("capitulosFrente", "Capítulos à frente", "Quantos capítulos preparar além do atual (geração por demanda).", 0, 10, 1, "numero") +
-        linhaInterruptor("metadadosSoWifi", "Metadados só no Wi-Fi",
+        linhaInterruptor("metadadosSoWifi", "Buscar capa e dados só no Wi-Fi",
           "Quando o navegador informa que a conexão é de celular, a busca de capa/dados espera. " +
-          "Limite honesto: muitos navegadores não informam o tipo de conexão; nesses casos não dá " +
+          "Muitos navegadores não informam o tipo de conexão; nesses casos não dá " +
           "para distinguir Wi-Fi de celular e a busca pode acontecer.") +
         '<p class="aviso">' + icone("cloud_off") +
-        "Backup opcional no Google Drive (só o livro) fica na seção Backup abaixo. Sem ativar, tudo fica neste navegador.</p>") +
+        "Backup opcional no Google Drive (só o livro) fica na seção Backup abaixo.</p>") +
 
       secaoAjustes("Leitura acompanhada", "menu_book",
         linhaInterruptor("destaqueFrase", "Destacar a frase atual", "A frase narrada fica destacada e a tela rola junto.") +
@@ -2096,15 +2077,13 @@
         ' A duração de cada livro continua sendo uma estimativa (≈).</p>') +
 
       secaoAjustes("Sobre", "info",
-        '<p class="sub">Audiolivros — biblioteca pessoal e privada, igual ao app Android. ' +
-        "Importe EPUB/PDF, confirme os metadados antes de salvar e ouça com a voz do navegador " +
-        "ou com as vozes neurais Cadu/Faber no aparelho. Com a conta ativada, ela registra as estatísticas; " +
+        '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
+        "Importe EPUB/PDF, confirme capa e dados antes de salvar e ouça com a voz do navegador " +
+        "ou com as vozes neurais Cadu/Faber no aparelho. A conta registra as estatísticas; " +
         "backup no Drive é opcional e salva só o livro.</p>" +
-        '<p class="sub">Custo: R$ 0 — hospedagem estática e APIs gratuitas de metadados ' +
-        "(BrasilAPI e Open Library; ao importar, só título, autor ou ISBN saem para a busca automática de metadados — a confirmação é para salvar).</p>" +
-        '<p class="sub">Privacidade: livros e ajustes ficam neste navegador. Fontes/ícones e o login ' +
-        "vêm do Google, o leitor de PDF vem da CDN jsDelivr e as capas dos hosts das bases de livros — " +
-        "esses serviços veem o IP e o navegador de quem acessa, como em qualquer site. " +
+        '<p class="sub">Ao importar, só título, autor ou ISBN são usados na busca automática ' +
+        "de capa e dados do livro — e você confirma tudo antes de salvar.</p>" +
+        '<p class="sub">Privacidade: livros e ajustes ficam neste navegador. ' +
         "A voz padrão é local; voz online só com a sua permissão (pode enviar o texto narrado ao fornecedor).</p>") +
       "</div>";
 
@@ -2721,7 +2700,7 @@
     });
     $("#btn-modo-teste").addEventListener("click", function () {
       entrar({ nome: "", email: "", foto: "", teste: true });
-      toast("Modo de teste: dados só neste navegador.");
+      toast("Sem conta: seus dados ficam só neste navegador.");
     });
     $("#input-arquivo").addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
