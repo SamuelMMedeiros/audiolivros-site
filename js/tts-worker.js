@@ -1,0 +1,191 @@
+/*
+ * Audiolivros — motor das vozes neurais (Piper) em Web Worker.
+ *
+ * Roda fora da tela principal para a narração nunca congelar a
+ * interface. Tudo é local: o texto do livro nunca sai do aparelho;
+ * as únicas chamadas de rede são os downloads pinados do motor
+ * (jsDelivr) na primeira vez que uma voz neural é usada.
+ *
+ * Peças (versões pinadas, conferidas em 22/12/2026):
+ *   - onnxruntime-web 1.22.0 (MIT), build wasm, 1 thread — sem
+ *     COOP/COEP, para não quebrar o popup de login do Google;
+ *   - @diffusionstudio/piper-wasm 1.0.0: fonemizador piper_phonemize
+ *     com eSpeak NG (GPL-3.0-or-later; créditos na tela de Vozes).
+ *
+ * O fonemizador vaza memória a cada callMain (é um programa de linha
+ * de comando); a instância é trocada a cada 6 frases reusando os
+ * buffers já baixados, sem nova rede.
+ */
+'use strict';
+
+var ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+var PHON_BASE = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/';
+
+var ort = null;
+var session = null;
+var config = null;
+var validIds = null;
+var phonWasm = null;   // ArrayBuffer do piper_phonemize.wasm
+var phonData = null;   // ArrayBuffer do piper_phonemize.data (eSpeak)
+var phonModule = null;
+var phonCalls = 0;
+var queue = Promise.resolve();
+
+function fetchBuffer(url) {
+  return fetch(url).then(function (res) {
+    if (!res.ok) throw new Error('download do motor falhou (' + res.status + ')');
+    return res.arrayBuffer();
+  });
+}
+
+function ensureRuntime() {
+  if (ort && phonWasm && phonData) return Promise.resolve();
+  if (!ort) {
+    importScripts(ORT_BASE + 'ort.min.js');
+    ort = self.ort;
+    if (!ort) throw new Error('motor de voz não carregou');
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = false;
+    ort.env.wasm.wasmPaths = ORT_BASE;
+  }
+  if (!phonWasm || !phonData) {
+    return Promise.all([
+      fetchBuffer(PHON_BASE + 'piper_phonemize.wasm'),
+      fetchBuffer(PHON_BASE + 'piper_phonemize.data')
+    ]).then(function (parts) {
+      phonWasm = parts[0];
+      phonData = parts[1];
+      if (typeof self.createPiperPhonemize !== 'function') {
+        importScripts(PHON_BASE + 'piper_phonemize.js');
+      }
+    });
+  }
+  return Promise.resolve();
+}
+
+function newPhonemizer() {
+  phonCalls = 0;
+  return self.createPiperPhonemize({
+    wasmBinary: phonWasm.slice(0),
+    getPreloadedPackage: function () { return phonData.slice(0); },
+    print: function () {},
+    printErr: function () {},
+    locateFile: function (path) {
+      if (path.endsWith('.wasm')) return PHON_BASE + 'piper_phonemize.wasm';
+      if (path.endsWith('.data')) return PHON_BASE + 'piper_phonemize.data';
+      return path;
+    }
+  }).then(function (mod) {
+    phonModule = mod;
+    return mod;
+  });
+}
+
+function phonemize(text, espeakVoice) {
+  var preparar = (!phonModule || phonCalls >= 6)
+    ? newPhonemizer()
+    : Promise.resolve(phonModule);
+  return preparar.then(function (mod) {
+    phonCalls++;
+    var lines = [];
+    mod.print = function (data) { lines.push(data); };
+    mod.callMain([
+      '-l', espeakVoice || 'pt-br',
+      '--input', JSON.stringify([{ text: text }]),
+      '--espeak_data', '/espeak-ng-data'
+    ]);
+    for (var i = 0; i < lines.length; i++) {
+      try {
+        var parsed = JSON.parse(lines[i]);
+        if (parsed && Array.isArray(parsed.phoneme_ids)) return parsed.phoneme_ids;
+      } catch (e) { /* linha que não é JSON: ignora */ }
+    }
+    throw new Error('não consegui preparar a frase para a voz');
+  });
+}
+
+function initVoice(modelBuffer, modelConfig) {
+  return ensureRuntime().then(function () {
+    config = modelConfig;
+    validIds = {};
+    var map = config.phoneme_id_map || {};
+    Object.keys(map).forEach(function (k) {
+      (map[k] || []).forEach(function (id) { validIds[id] = true; });
+    });
+    var liberar = session && session.release
+      ? session.release().catch(function () {})
+      : Promise.resolve();
+    return liberar.then(function () {
+      return ort.InferenceSession.create(modelBuffer, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all'
+      });
+    }).then(function (s) {
+      session = s;
+      return { sampleRate: (config.audio && config.audio.sample_rate) || 22050 };
+    });
+  });
+}
+
+function synthesize(text, speed) {
+  if (!session || !config) return Promise.reject(new Error('voz neural não preparada'));
+  var inference = config.inference || {};
+  var noiseScale = inference.noise_scale == null ? 0.5 : inference.noise_scale;
+  var noiseW = inference.noise_w == null ? 0.333 : inference.noise_w;
+  var baseLength = inference.length_scale == null ? 1 : inference.length_scale;
+  var lengthScale = baseLength / Math.min(3, Math.max(0.4, speed || 1));
+  return phonemize(text, config.espeak && config.espeak.voice).then(function (ids) {
+    // Só ids que esta voz conhece (mapas novos têm símbolos extras).
+    var filtered = ids.filter(function (id) { return validIds[id]; });
+    if (!filtered.length) throw new Error('frase sem som para esta voz');
+    var feeds = {
+      input: new ort.Tensor('int64', filtered, [1, filtered.length]),
+      input_lengths: new ort.Tensor('int64', [filtered.length]),
+      scales: new ort.Tensor('float32', [noiseScale, lengthScale, noiseW])
+    };
+    if (config.speaker_id_map && Object.keys(config.speaker_id_map).length) {
+      feeds.sid = new ort.Tensor('int64', [0]);
+    }
+    return session.run(feeds);
+  }).then(function (out) {
+    var pcm = out.output.data;
+    return {
+      pcm: pcm,
+      sampleRate: (config.audio && config.audio.sample_rate) || 22050
+    };
+  });
+}
+
+self.onmessage = function (event) {
+  var msg = event.data || {};
+  var id = msg.id;
+  // Fila serial: uma frase por vez, na ordem pedida.
+  queue = queue.then(function () {
+    if (msg.type === 'init') return initVoice(msg.model, msg.config);
+    if (msg.type === 'speak') return synthesize(msg.text, msg.speed);
+    if (msg.type === 'release') {
+      var liberar = session && session.release
+        ? session.release().catch(function () {})
+        : Promise.resolve();
+      session = null;
+      config = null;
+      return liberar.then(function () { return {}; });
+    }
+    throw new Error('pedido desconhecido para o motor de voz');
+  }).then(function (result) {
+    if (msg.type === 'speak') {
+      var buffer = result.pcm.buffer.slice(
+        result.pcm.byteOffset, result.pcm.byteOffset + result.pcm.byteLength);
+      self.postMessage(
+        { id: id, ok: true, pcm: buffer, sampleRate: result.sampleRate },
+        [buffer]);
+    } else {
+      self.postMessage({ id: id, ok: true, sampleRate: result && result.sampleRate });
+    }
+  }).catch(function (error) {
+    self.postMessage({
+      id: id, ok: false,
+      error: String((error && error.message) || error || 'falha no motor de voz')
+    });
+  });
+};

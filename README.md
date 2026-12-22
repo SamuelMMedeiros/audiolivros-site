@@ -2,10 +2,12 @@
 
 Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
-antes de salvar (sempre), ouvir com a voz leve do
-navegador, prateleiras, busca com filtros, marcadores com nota, leitura
-acompanhada com destaque por frase, timer de sono, velocidade, ajustes
-completos e backup em JSON. HTML/CSS/JS puro, sem framework e sem build.
+antes de salvar (sempre), ouvir com a voz do navegador ou com vozes neurais brasileiras no
+aparelho (Cadu/Faber, Piper), prateleiras, busca com filtros,
+marcadores com nota, leitura acompanhada com destaque por frase,
+timer de sono, velocidade, ajustes completos, conta própria com
+estatísticas registradas nela, backup opcional no Google Drive
+(só o livro) e backup em JSON. HTML/CSS/JS puro, sem framework e sem build.
 Nenhum nome do dono aparece no site.
 
 ## Estrutura
@@ -16,8 +18,14 @@ css/styles.css      Material 3 Expressive (índigo/violeta claro/escuro)
 js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, player
 js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
 js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
-js/player.js        narração (Web Speech), vozes, timer de sono
-netlify.toml        publicação + cache curto em CSS/JS/HTML
+js/player.js        narração (Web Speech + neural), vozes, timer de sono
+js/tts-piper.js     vozes neurais Cadu/Faber: download sob demanda (OPFS)
+js/tts-worker.js    motor Piper/ONNX em Web Worker (texto não sai do aparelho)
+js/config-conta.js  configuração pública de conta/Drive (sem segredos)
+js/conta.js         conta (e-mail/senha + Google) e estatísticas na conta
+js/drive.js         backup opcional no Drive, só o livro (escopo drive.file)
+supabase/schema.sql tabelas audiolivros_* com RLS (rodar no SQL Editor)
+netlify.toml        publicação + cache curto em CSS/JS/HTML + CSP
 ```
 
 Assets são versionados no endereço (`?v=3`) e o `netlify.toml` manda
@@ -36,27 +44,33 @@ com CSS antigo. Ao publicar uma versão nova, suba o `?v=` no `index.html`.
 Também funciona em qualquer hospedagem estática (GitHub Pages, etc.), mas o
 login Google exige HTTPS e a origem cadastrada (abaixo).
 
-## Login Google (opcional, recomendado)
+## Conta, vozes neurais e backup no Drive
 
-Sem configuração, o site abre em **modo de teste rotulado** (dados só neste
-navegador). Para ativar o login real com Google Identity Services:
-
-1. No [Google Cloud Console](https://console.cloud.google.com/), crie um
-   projeto e configure a tela de consentimento OAuth (uso pessoal/externo).
-2. **APIs e serviços → Credenciais → Criar credenciais → ID do cliente OAuth**,
-   tipo **Aplicativo da Web**.
-3. Em **Origens JavaScript autorizadas**, adicione a URL do site
-   (ex.: `https://seu-site.netlify.app`) e, para testar local,
-   `http://localhost:8888`.
-4. Copie o Client ID e cole no `content` da meta
-   `audiolivros-google-client-id` no `index.html` (sem script inline,
-   que a CSP bloqueia). Nunca invente um ID — sem ele, o modo de teste assume.
-
-O login só identifica a conta (nome, e-mail, foto) para a tela de Conta; os
-livros continuam locais. A sessão restaurada vale só até a expiração do
-token Google (`exp` do JWT): expirada, volta para a tela de entrada/modo de
-teste. Sincronização e áudio no Google Drive (pasta própria do app) são da
-**Fase 2** e estão rotulados assim nos Ajustes.
+- **Vozes neurais (Cadu e Faber)**: vozes brasileiras abertas do Piper,
+  baixadas só quando a pessoa pede (primeira vez ≈ 93 MB: voz 63 MB +
+  motor 30 MB; Wi-Fi recomendado), guardadas no aparelho (OPFS) e
+  apagáveis. A narração roda num Web Worker; o texto não sai do
+  aparelho. Licenças: Cadu CC0; Faber CC0 sobre base CC BY 4.0;
+  ONNX Runtime MIT; fonemizador/eSpeak NG GPL-3.0-or-later.
+- **Conta própria**: criar conta e entrar com e-mail/senha, Continuar
+  com Google, sair e recuperar senha. Backend Supabase (Auth +
+  Postgres com RLS, tabelas `audiolivros_*` em `supabase/schema.sql`);
+  logado, as estatísticas de audição ficam registradas na conta
+  (mescla pelo maior valor de cada dia, sem dobrar). Sem conta, tudo
+  continua local.
+- **Backup no Drive (opcional)**: conectar com permissão mínima
+  (`drive.file`), escolher a pasta e guardar nela **só o arquivo
+  original do livro**. Estatísticas, marcadores, progresso, áudio e
+  texto extraído nunca sobem. Restaurar baixa o original e importa de
+  novo. O arquivo original é guardado no aparelho desde a importação;
+  livro antigo pode anexar o original na página dele.
+- **Ativação**: `js/config-conta.js` guarda só valores públicos e os
+  interruptores `conta.ativo`/`drive.ativo`. Eles só viram `true`
+  depois da configuração externa conferida (schema rodado, URLs de
+  retorno liberadas, provedor Google autorizado; APIs Drive/Picker,
+  escopo `drive.file` e chave restrita do Picker). Desligado, a
+  interface rotula honestamente e nenhum botão finge funcionar.
+  Segredo (service_role, client secret) nunca entra no repo/site.
 
 ## Privacidade e limites de API
 
@@ -102,8 +116,9 @@ teste. Sincronização e áudio no Google Drive (pasta própria do app) são da
   tipo da voz que seria realmente escolhida (sem voz utilizável, ela
   aparece como indisponível, nunca como Local). Sem voz pt-BR local e sem essa
   permissão, o site avisa e orienta instalar uma voz do aparelho.
-  Voz criada no VoiceStudio e clonagem da própria voz (só com
-  consentimento explícito) são fases futuras, rotuladas na tela Vozes.
+  Vozes neurais Cadu/Faber rodam no aparelho (download sob demanda,
+  texto não sai daqui). Clonagem da própria voz continua futura, só
+  com consentimento explícito.
 - **Serviços de terceiros** (veem IP e navegador de quem acessa, como em
   qualquer site): fontes e ícones do Google Fonts (Roboto Flex, Fraunces
   e Material Symbols Rounded), login em `accounts.google.com`, leitor de

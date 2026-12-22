@@ -11,13 +11,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700;8..144,800&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&icon_names=add,arrow_back,auto_stories,backup,bar_chart,bedtime,bookmark,bookmark_add,bookmarks,check,chevron_left,chevron_right,close,cloud_off,collections_bookmark,contrast,dark_mode,delete,directions_car,download,edit,expand_more,filter_list,format_size,graphic_eq,headphones,info,library_books,light_mode,logout,menu_book,mic,more_vert,motion_photos_off,pause,person,play_arrow,playlist_play,queue_music,record_voice_over,replay,restart_alt,restore,schedule,search,settings,shield,skip_next,skip_previous,smartphone,sort,speed,storage,touch_app,tune,upload,upload_file,visibility,volume_up,warning" rel="stylesheet">
-<link rel="stylesheet" href="css/styles.css?v=5">
-<!-- Login Google (opcional): cole o Client ID do Google Cloud Console
-     (OAuth 2.0, tipo "Aplicativo da Web") no content abaixo para ativar
-     o login real. Vazio = modo de teste rotulado. Nunca invente um ID.
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&icon_names=add,cloud_upload,folder_open,key,lock,mail,person_add,arrow_back,auto_stories,backup,bar_chart,bedtime,bookmark,bookmark_add,bookmarks,check,chevron_left,chevron_right,close,cloud_off,collections_bookmark,contrast,dark_mode,delete,directions_car,download,edit,expand_more,filter_list,format_size,graphic_eq,headphones,info,library_books,light_mode,logout,menu_book,mic,more_vert,motion_photos_off,pause,person,play_arrow,playlist_play,queue_music,record_voice_over,replay,restart_alt,restore,schedule,search,settings,shield,skip_next,skip_previous,smartphone,sort,speed,storage,touch_app,tune,upload,upload_file,visibility,volume_up,warning" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css?v=6">
+<!-- Conta e Drive: configuração pública em js/config-conta.js.
      Sem script inline: a CSP do site bloqueia script embutido. -->
-<meta name="audiolivros-google-client-id" content="">
 </head>
 <body>
 <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -29,13 +26,28 @@
     <h1 id="login-titulo">Audiolivros</h1>
     <p class="login-sub">Sua biblioteca pessoal, narrada do seu jeito.<br>Importe um EPUB, PDF, TXT, MD ou HTML e ouça onde estiver.</p>
     <div id="google-btn" class="google-btn"></div>
+    <div id="login-divisor" class="login-divisor" hidden><span>ou com e-mail e senha</span></div>
+    <form id="login-form" class="login-form" hidden>
+      <div class="login-abas" role="tablist" aria-label="Entrar ou criar conta">
+        <button type="button" role="tab" id="aba-entrar" aria-selected="true">Entrar</button>
+        <button type="button" role="tab" id="aba-criar" aria-selected="false">Criar conta</button>
+      </div>
+      <label class="campo" id="campo-nome" hidden>Nome
+        <input id="login-nome" type="text" autocomplete="name" placeholder="Seu nome"></label>
+      <label class="campo">E-mail
+        <input id="login-email" type="email" autocomplete="email" required placeholder="voce@exemplo.com"></label>
+      <label class="campo">Senha
+        <input id="login-senha" type="password" autocomplete="current-password" required placeholder="Pelo menos 8 caracteres"></label>
+      <button id="login-submit" class="btn btn-primario btn-grande" type="submit">Entrar</button>
+      <button id="login-esqueci" class="btn btn-texto" type="button">Esqueci minha senha</button>
+    </form>
     <p id="login-aviso" class="login-aviso" role="status"></p>
     <button id="btn-modo-teste" class="btn btn-tonal btn-grande" type="button" hidden>
-      <span class="msr" aria-hidden="true">visibility</span> Entrar em modo de teste
+      <span class="msr" aria-hidden="true">visibility</span> Entrar sem conta (modo de teste)
     </button>
     <p class="login-nota">Uso pessoal e privado. Seus livros ficam neste aparelho/navegador;
-      ao importar, só título, autor ou ISBN saem daqui para a busca automática de
-      metadados — a sua confirmação é para salvar o livro.
+      com conta, só identidade básica e estatísticas de audição ficam nela; os livros não sobem.
+      Backup no Google Drive é opcional e salva só o livro.
       Por padrão, só voz local; voz online só se você permitir.</p>
   </div>
 </section>
@@ -94,10 +106,15 @@
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <input id="input-arquivo" type="file" accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm,application/epub+zip,application/pdf,text/plain,text/markdown,text/html" hidden>
 <input id="input-backup" type="file" accept=".json,application/json" hidden>
+<input id="input-original" type="file" accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm,application/epub+zip,application/pdf,text/plain,text/markdown,text/html" hidden>
 
-<script src="js/data.js?v=3"></script>
+<script src="js/config-conta.js?v=6"></script>
+<script src="js/data.js?v=6"></script>
 <script src="js/importer.js?v=3"></script>
-<script src="js/player.js?v=5"></script>
-<script src="js/app.js?v=5"></script>
+<script src="js/tts-piper.js?v=6"></script>
+<script src="js/player.js?v=6"></script>
+<script src="js/conta.js?v=6"></script>
+<script src="js/drive.js?v=6"></script>
+<script src="js/app.js?v=6"></script>
 </body>
 </html>

@@ -64,7 +64,7 @@
     altoContraste: false,
     reduzirAnimacoes: false,
     // Conta
-    conta: { nome: '', email: '', foto: '', teste: false, logado: false, expiraEm: 0 }
+    conta: { nome: '', email: '', foto: '', teste: false, logado: false, expiraEm: 0, userId: '', provedor: '' }
   };
 
   var SETTINGS_KEY = 'audiolivros_settings';
@@ -126,7 +126,7 @@
    *   estatisticas   dia         {dia,segundos}  dia = 'AAAA-MM-DD'
    * ------------------------------------------------------------------ */
   var DB_NAME = 'audiolivros';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var dbPromise = null;
 
   function open() {
@@ -156,6 +156,15 @@
         if (!db.objectStoreNames.contains('estatisticas')) {
           db.createObjectStore('estatisticas', { keyPath: 'dia' });
         }
+        // v2: arquivo original do livro (para backup no Drive).
+        // Metadados e blob em lojas separadas: listar a biblioteca
+        // nunca carrega os arquivos originais junto.
+        if (!db.objectStoreNames.contains('originais')) {
+          db.createObjectStore('originais', { keyPath: 'livroId' });
+        }
+        if (!db.objectStoreNames.contains('originaisArquivo')) {
+          db.createObjectStore('originaisArquivo', { keyPath: 'livroId' });
+        }
       };
       req.onsuccess = function () {
         var db = req.result;
@@ -168,6 +177,7 @@
         reject(req.error || new Error('Não consegui abrir o banco local.'));
       };
       req.onblocked = function () {
+        dbPromise = null; // fechar a outra aba libera a próxima tentativa
         reject(new Error('Banco local ocupado por outra aba. Feche as outras abas do Audiolivros e tente de novo.'));
       };
     });
@@ -306,8 +316,10 @@
     // Apaga o livro junto com capítulos e marcadores dele.
     deleteBook: function (id) {
       id = numericId(id);
-      return run(['livros', 'capitulos', 'marcadores'], 'readwrite', function (tx) {
+      return run(['livros', 'capitulos', 'marcadores', 'originais', 'originaisArquivo'], 'readwrite', function (tx) {
         tx.objectStore('livros').delete(id);
+        tx.objectStore('originais').delete(id);
+        tx.objectStore('originaisArquivo').delete(id);
         ['capitulos', 'marcadores'].forEach(function (name) {
           var idx = tx.objectStore(name).index('livroId');
           var cursorReq = idx.openCursor(IDBKeyRange.only(id));
@@ -445,6 +457,61 @@
       }).then(function (rows) {
         return (rows || []).reduce(function (sum, r) { return sum + (r.segundos || 0); }, 0);
       });
+    },
+
+    /* Arquivo original (v2): guardado na importação para o backup
+       opcional no Drive salvar SÓ o livro. Livro antigo, importado
+       antes disto, não tem original — a interface oferece anexar. */
+    putOriginal: function (livroId, meta, blob) {
+      livroId = numericId(livroId);
+      var row = Object.assign({}, meta || {}, { livroId: livroId });
+      return run(['originais', 'originaisArquivo'], 'readwrite', function (tx) {
+        tx.objectStore('originais').put(row);
+        if (blob) tx.objectStore('originaisArquivo').put({ livroId: livroId, blob: blob });
+      }).then(function () { return row; });
+    },
+    updateOriginalMeta: function (livroId, patch) {
+      livroId = numericId(livroId);
+      return run(['originais'], 'readwrite', function (tx) {
+        var store = tx.objectStore('originais');
+        return reqPromise(store.get(livroId)).then(function (row) {
+          if (!row) return null;
+          var next = Object.assign({}, row, patch || {}, { livroId: livroId });
+          store.put(next);
+          return next;
+        });
+      });
+    },
+    getOriginalMeta: function (livroId) {
+      livroId = numericId(livroId);
+      return run(['originais'], 'readonly', function (tx) {
+        return reqPromise(tx.objectStore('originais').get(livroId));
+      }).then(function (row) { return row || null; });
+    },
+    getOriginalBlob: function (livroId) {
+      livroId = numericId(livroId);
+      return run(['originaisArquivo'], 'readonly', function (tx) {
+        return reqPromise(tx.objectStore('originaisArquivo').get(livroId));
+      }).then(function (row) { return row && row.blob ? row.blob : null; });
+    },
+    allOriginalMeta: function () {
+      return run(['originais'], 'readonly', function (tx) {
+        return reqPromise(tx.objectStore('originais').getAll());
+      }).then(function (rows) { return rows || []; });
+    },
+    deleteOriginal: function (livroId) {
+      livroId = numericId(livroId);
+      return run(['originais', 'originaisArquivo'], 'readwrite', function (tx) {
+        tx.objectStore('originais').delete(livroId);
+        tx.objectStore('originaisArquivo').delete(livroId);
+      }).then(function () { return true; });
+    },
+
+    // Todas as estatísticas locais (para sincronizar com a conta).
+    allListeningSeconds: function () {
+      return run(['estatisticas'], 'readonly', function (tx) {
+        return reqPromise(tx.objectStore('estatisticas').getAll());
+      }).then(function (rows) { return rows || []; });
     },
 
     /* Backup completo em JSON (capas viram base64, sem os dados da

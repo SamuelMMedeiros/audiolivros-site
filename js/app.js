@@ -5,7 +5,8 @@
   "use strict";
   var A = window.Audiolivros || {};
   var DB = A.DB, Settings = A.Settings, Importer = A.Importer,
-      Metadata = A.Metadata, Text = A.Text, Player = A.Player, Voices = A.Voices;
+      Metadata = A.Metadata, Text = A.Text, Player = A.Player, Voices = A.Voices,
+      Conta = A.Conta, Drive = A.Drive, PiperVoices = A.PiperVoices;
 
   /* ---------------- utilidades ---------------- */
   function $(s, r) { return (r || document).querySelector(s); }
@@ -54,6 +55,7 @@
   var vozesCache = null;
   var vozesAssinatura = "";   // detecta voz nova/tardia (voiceschanged)
   var vozesTimer = null;
+  var livroAnexarOriginalId = null;
 
   function paginaTamanho() {
     var w = window.innerWidth;
@@ -465,7 +467,9 @@
   }
   function livroPorId(id) { return livros.filter(function (l) { return String(l.id) === String(id); })[0]; }
 
-  /* ---------------- login Google / modo de teste ---------------- */
+  /* ---------------- conta: e-mail/senha, Google, modo de teste ---------------- */
+  var loginModo = "entrar"; // entrar | criar
+  var googleNonce = "";
   function conta() { return settings.conta || {}; }
   function entrar(contaNova) {
     settings.conta = Object.assign({}, conta(), contaNova, { logado: true });
@@ -475,10 +479,22 @@
     atualizarAvatar();
     navegar("biblioteca");
   }
-  function sair() {
-    settings.conta = Object.assign({}, conta(), { logado: false, expiraEm: 0 });
-    salvarSettings();
+  function entrarComPerfil(perfil) {
+    entrar({
+      nome: perfil.nome || "", email: perfil.email || "",
+      foto: fotoSegura(perfil.foto) ? perfil.foto : "",
+      teste: false, expiraEm: 0,
+      userId: perfil.userId || "", provedor: perfil.provedor || "email"
+    });
+  }
+  async function sair() {
     if (Player) Player.stop();
+    if (Drive) Drive.desconectarLocal();
+    if (Conta && Conta.ativo()) { try { await Conta.sair(); } catch (e) {} }
+    settings.conta = Object.assign({}, conta(),
+      { logado: false, expiraEm: 0, userId: "", provedor: "",
+        nome: "", email: "", foto: "", teste: false });
+    salvarSettings();
     $("#app").hidden = true;
     $("#tela-login").hidden = false;
     prepararLogin();
@@ -503,29 +519,60 @@
       return JSON.parse(decodeURIComponent(escape(atob(parte))));
     } catch (e) { return {}; }
   }
+  function gerarNonce() {
+    var bytes = new Uint8Array(24);
+    if (!window.crypto || !crypto.getRandomValues) return "";
+    crypto.getRandomValues(bytes);
+    return Array.prototype.map.call(bytes, function (b) {
+      return ("0" + b.toString(16)).slice(-2);
+    }).join("");
+  }
+  function clientIdGoogle() {
+    var cfg = window.AUDIOLIVROS_CONFIG || {};
+    return String((cfg.google && cfg.google.clientId) || "").trim();
+  }
   function prepararLogin(avisoInicial) {
-    var metaId = document.querySelector('meta[name="audiolivros-google-client-id"]');
-    var clientId = String(window.AUDIOLIVROS_GOOGLE_CLIENT_ID ||
-      (metaId && metaId.getAttribute("content")) || "").trim();
+    var clientId = clientIdGoogle();
+    var contaAtiva = !!(Conta && Conta.ativo());
     var aviso = $("#login-aviso"), btnTeste = $("#btn-modo-teste"), alvo = $("#google-btn");
     alvo.innerHTML = "";
-    if (!clientId) {
-      // Sem Client ID configurado: nada de login falso — modo de teste rotulado.
-      aviso.textContent = avisoInicial || "Login Google ainda não configurado neste site.";
-      btnTeste.hidden = false;
+    $("#login-form").hidden = !contaAtiva;
+    $("#login-divisor").hidden = !(contaAtiva && clientId);
+    btnTeste.hidden = false;
+    if (!contaAtiva && !clientId) {
+      aviso.textContent = avisoInicial ||
+        "Conta e login Google ainda não configurados neste site.";
       return;
     }
-    aviso.textContent = avisoInicial || "";
-    btnTeste.hidden = true;
-    var iniciar = function () {
+    aviso.textContent = avisoInicial || (contaAtiva
+      ? ""
+      : "Google em modo de teste (identidade local, sem conta): só a conta testadora entra por enquanto.");
+    if (!clientId) return;
+    var iniciar = async function () {
       if (!window.google || !google.accounts || !google.accounts.id) {
         aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
-        btnTeste.hidden = false;
         return;
       }
+      googleNonce = gerarNonce();
+      // Supabase: GIS recebe o SHA-256 do nonce; o cru vai no
+      // signInWithIdToken (o servidor hasheia e compara).
+      var nonceHash = await sha256Hex(new Blob([googleNonce]));
       google.accounts.id.initialize({
         client_id: clientId,
-        callback: function (resp) {
+        nonce: nonceHash || googleNonce,
+        callback: async function (resp) {
+          if (contaAtiva) {
+            aviso.textContent = "Entrando com o Google…";
+            try {
+              var perfil = await Conta.entrarGoogle(resp.credential || "", googleNonce);
+              entrarComPerfil(perfil);
+              toast("Bem-vindo(a) de volta!");
+            } catch (e) {
+              aviso.textContent = e && e.message ? e.message
+                : "Não consegui entrar com o Google. Tente de novo.";
+            }
+            return;
+          }
           var dados = decodificarJwt(resp.credential || "");
           var expiraEm = Number(dados.exp) ? Number(dados.exp) * 1000 : 0;
           if (!expiraEm || expiraEm <= Date.now()) {
@@ -534,7 +581,7 @@
           }
           entrar({ nome: dados.name || "", email: dados.email || "",
             foto: fotoSegura(dados.picture) ? dados.picture : "",
-            teste: false, expiraEm: expiraEm });
+            teste: false, expiraEm: expiraEm, provedor: "google" });
           toast("Bem-vindo(a) de volta!");
         }
       });
@@ -544,15 +591,99 @@
       });
     };
     if (window.google && google.accounts) { iniciar(); return; }
-    var s = document.createElement("script");
-    s.src = "https://accounts.google.com/gsi/client";
-    s.async = true; s.defer = true;
-    s.onload = iniciar;
-    s.onerror = function () {
+    var script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true; script.defer = true;
+    script.onload = iniciar;
+    script.onerror = function () {
       aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
-      btnTeste.hidden = false;
     };
-    document.head.appendChild(s);
+    document.head.appendChild(script);
+  }
+  function definirModoLogin(modo) {
+    loginModo = modo;
+    $("#aba-entrar").setAttribute("aria-selected", String(modo === "entrar"));
+    $("#aba-criar").setAttribute("aria-selected", String(modo === "criar"));
+    $("#campo-nome").hidden = modo !== "criar";
+    $("#login-submit").textContent = modo === "criar" ? "Criar conta" : "Entrar";
+    $("#login-senha").setAttribute("autocomplete",
+      modo === "criar" ? "new-password" : "current-password");
+    $("#login-esqueci").hidden = modo !== "entrar";
+  }
+  function ligarLogin() {
+    $("#aba-entrar").addEventListener("click", function () { definirModoLogin("entrar"); });
+    $("#aba-criar").addEventListener("click", function () { definirModoLogin("criar"); });
+    $("#login-form").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var aviso = $("#login-aviso");
+      var btn = $("#login-submit");
+      var email = $("#login-email").value;
+      var senha = $("#login-senha").value;
+      btn.disabled = true;
+      aviso.textContent = loginModo === "criar" ? "Criando sua conta…" : "Entrando…";
+      try {
+        if (loginModo === "criar") {
+          var resultado = await Conta.criarConta($("#login-nome").value, email, senha);
+          if (resultado.precisaConfirmarEmail) {
+            aviso.textContent =
+              "Conta criada. Confirme pelo link que enviamos para o seu e-mail " +
+              "e depois entre aqui.";
+            definirModoLogin("entrar");
+          } else {
+            entrarComPerfil(resultado.perfil);
+            toast("Conta criada. Suas estatísticas ficam registradas nela.");
+          }
+        } else {
+          var perfil = await Conta.entrarEmail(email, senha);
+          entrarComPerfil(perfil);
+          toast("Bem-vindo(a) de volta!");
+        }
+      } catch (erro) {
+        aviso.textContent = erro && erro.message ? erro.message : "Não deu certo agora.";
+      } finally {
+        btn.disabled = false;
+        $("#login-senha").value = "";
+      }
+    });
+    $("#login-esqueci").addEventListener("click", async function () {
+      var aviso = $("#login-aviso");
+      var email = $("#login-email").value.trim();
+      if (!email) {
+        aviso.textContent = "Digite seu e-mail acima e toque em “Esqueci minha senha”.";
+        $("#login-email").focus();
+        return;
+      }
+      try {
+        await Conta.recuperarSenha(email);
+        aviso.textContent =
+          "Se existir conta com esse e-mail, enviamos um link para criar uma senha nova.";
+      } catch (erro) {
+        aviso.textContent = erro && erro.message ? erro.message : "Não deu certo agora.";
+      }
+    });
+  }
+  function dialogoNovaSenha() {
+    abrirDialogo("<h2>Criar senha nova</h2>" +
+      "<p>Você chegou pelo link de recuperação. Defina a senha nova da sua conta.</p>" +
+      '<label class="campo">Senha nova<input id="dlg-senha-nova" type="password" ' +
+      'autocomplete="new-password" placeholder="Pelo menos 8 caracteres"></label>' +
+      '<p id="dlg-senha-aviso" class="login-aviso" role="status"></p>' +
+      '<div class="acoes"><button type="button" class="btn btn-primario" id="dlg-salvar-senha">' +
+      icone("key") + " Salvar senha</button></div>");
+    $("#dlg-salvar-senha").addEventListener("click", async function () {
+      var campo = $("#dlg-senha-nova");
+      try {
+        await Conta.definirNovaSenha(campo.value);
+        campo.value = "";
+        fecharDialogo();
+        toast("Senha nova salva.");
+        var perfil = Conta.perfil();
+        if (perfil && $("#app").hidden) entrarComPerfil(perfil);
+      } catch (e) {
+        campo.value = "";
+        $("#dlg-senha-aviso").textContent = e && e.message ? e.message : "Não deu certo.";
+      }
+    });
   }
 
   /* ---------------- navegação ---------------- */
@@ -741,6 +872,8 @@
     var capitulos = [], marcadores = [];
     try { capitulos = (DB && (await DB.getChapters(l.id))) || []; } catch (e) { capitulos = []; }
     try { marcadores = (DB && (await DB.bookmarks(l.id))) || []; } catch (e) { marcadores = []; }
+    var originalMeta = null;
+    try { originalMeta = DB && DB.getOriginalMeta ? await DB.getOriginalMeta(l.id) : null; } catch (e) {}
     capitulosDetalhe = capitulos;
     if (vista !== "detalhe" || String(livroAtualId) !== String(l.id)) return;
     var pos = posicaoLivro(l), prog = progressoLivro(l), status = statusLivro(l);
@@ -792,6 +925,26 @@
           String(v).replace(".", ",") + "×</option>";
       }).join("") + "</select></label></div></div></div>" +
 
+      '<section class="cartao"><h2>' + icone("backup") + " Arquivo original e backup</h2>" +
+      (originalMeta
+        ? '<p class="sub">Original guardado neste aparelho: <b>' + esc(originalMeta.nome || "arquivo do livro") +
+          "</b> (" + fmtMB(originalMeta.tamanho) + ")." +
+          (originalMeta.backupEm
+            ? " Backup no Drive feito em " +
+              new Date(originalMeta.backupEm).toLocaleDateString("pt-BR") + "."
+            : " Ainda sem backup no Drive.") + "</p>" +
+          '<div class="acoes-linha">' +
+          '<button type="button" class="btn btn-tonal" id="btn-remover-original">' +
+          icone("delete") + " Remover original deste aparelho</button></div>" +
+          '<p class="sub">Remover o original libera espaço e não apaga o livro nem a cópia no Drive; ' +
+          "só impede um novo backup até anexar de novo.</p>"
+        : '<p class="sub">Este livro está sem o arquivo original neste aparelho, ' +
+          "então ainda não dá para fazer backup dele no Drive. Anexe o EPUB/PDF original — " +
+          "progresso, marcadores e capítulos não mudam.</p>" +
+          '<div class="acoes-linha"><button type="button" class="btn btn-tonal" id="btn-anexar-original">' +
+          icone("upload_file") + " Anexar arquivo original</button></div>") +
+      "</section>" +
+
       '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
       (capitulos.length
         ? capitulos.map(function (c, i) {
@@ -824,6 +977,17 @@
     $("#btn-ouvir").addEventListener("click", function () { tocarLivro(l); });
     $("#btn-excluir").addEventListener("click", function () { confirmarExcluir(l); });
     $("#btn-editar").addEventListener("click", function () { dialogoEditar(l); });
+    var btnAnexar = $("#btn-anexar-original");
+    if (btnAnexar) btnAnexar.addEventListener("click", function () {
+      livroAnexarOriginalId = l.id;
+      $("#input-original").click();
+    });
+    var btnRemoverOriginal = $("#btn-remover-original");
+    if (btnRemoverOriginal) btnRemoverOriginal.addEventListener("click", async function () {
+      await DB.deleteOriginal(l.id);
+      toast("Arquivo original removido deste aparelho.");
+      renderDetalhe(main);
+    });
     $("#det-status").addEventListener("change", async function (e) {
       l.status = statusParaSalvar(e.target.value);
       await DB.putBook(l); toast("Status atualizado."); renderDetalhe(main);
@@ -898,6 +1062,41 @@
     return '<label class="campo">' + rotulo + '<input id="' + id + '" value="' + esc(valor || "") + '"></label>';
   }
 
+
+  /* ---------------- arquivo original (backup no Drive) ---------------- */
+  function fmtMB(bytes) {
+    var mb = (Number(bytes) || 0) / 1000000;
+    return (mb >= 10 ? Math.round(mb) : mb.toFixed(1).replace(".", ",")) + " MB";
+  }
+  async function sha256Hex(blob) {
+    try {
+      if (!window.crypto || !crypto.subtle) return "";
+      var buf = await blob.arrayBuffer();
+      var hash = await crypto.subtle.digest("SHA-256", buf);
+      return Array.prototype.map.call(new Uint8Array(hash), function (b) {
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+    } catch (e) { return ""; }
+  }
+  async function guardarOriginal(livroId, file, sha256) {
+    if (!DB || !DB.putOriginal || !file) return false;
+    try {
+      await DB.putOriginal(livroId, {
+        nome: file.name || "",
+        tipo: file.type || "",
+        tamanho: file.size || 0,
+        sha256: sha256 || await sha256Hex(file),
+        guardadoEm: Date.now(),
+        driveFileId: "",
+        backupEm: 0
+      }, file);
+      return true;
+    } catch (e) {
+      toast("O arquivo original não coube neste aparelho.");
+      return false;
+    }
+  }
+
   /* ---------------- importar (metadados SEMPRE confirmados) ---------------- */
   function renderImportar(main) {
     if (importacao && importacao.parsed) { renderConfirmarImportacao(main); return; }
@@ -935,6 +1134,24 @@
     avisar("Lendo “" + file.name + "”…");
     try {
       if (!Importer) throw new Error("Importador indisponível.");
+      var sha256 = await sha256Hex(file);
+      if (sha256 && DB && DB.allOriginalMeta) {
+        var originais = await DB.allOriginalMeta().catch(function () { return []; });
+        var duplicado = originais.filter(function (o) { return o.sha256 === sha256; })[0];
+        if (duplicado) {
+          var existente = livroPorId(duplicado.livroId);
+          var escolha = await dialogoEscolha(
+            "<h2>Esse livro já está na biblioteca</h2>" +
+            "<p>“" + esc(existente ? existente.titulo : file.name) +
+            "” já foi importado deste mesmo arquivo.</p>" +
+            '<div class="acoes"><button type="button" class="btn btn-texto" id="dup-cancelar">Cancelar</button>' +
+            '<button type="button" class="btn btn-tonal" id="dup-mesmo">Importar mesmo assim</button>' +
+            '<button type="button" class="btn btn-primario" id="dup-abrir">Abrir o que já tenho</button></div>',
+            [["#dup-cancelar", "cancelar"], ["#dup-mesmo", "mesmo"], ["#dup-abrir", "abrir"]]);
+          if (escolha === "cancelar") { navegar("biblioteca"); return; }
+          if (escolha === "abrir" && existente) { navegar("detalhe", existente.id); return; }
+        }
+      }
       var parsed = await Importer.parseFile(file);
       avisar("Buscando capa e dados do livro automaticamente — você confirma antes de salvar…");
       var candidatos = [];
@@ -947,6 +1164,7 @@
           "parece ser de celular (ou está sem internet). Confira os dados do arquivo na mão.");
       }
       importacao = { parsed: parsed, candidatos: candidatos, escolhido: -1, arquivo: file.name,
+        arquivoFile: file, sha256: sha256,
         capaPreview: null, urlsRevogar: [] };
       renderConfirmarImportacao($("#conteudo"));
     } catch (e) {
@@ -1112,6 +1330,9 @@
       };
       await DB.putBook(livro); // preenche livro.id (automático)
       await DB.putChapters(livro.id, p.capitulos || []);
+      // Original guardado neste aparelho: é ele que o backup
+      // opcional no Drive salva (só o livro, nada além).
+      await guardarOriginal(livro.id, importacao.arquivoFile, importacao.sha256);
       limparImportacao();
       await recarregarLivros();
       toast("“" + livro.titulo + "” entrou na biblioteca.");
@@ -1160,8 +1381,17 @@
       '<section class="cartao" aria-label="Ritmo e tom da voz"><h2>' + icone("tune") +
       " Ritmo e tom</h2>" +
       linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
-      linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (vale na amostra e na narração).", 0.5, 1.5, 0.05, "vezes") +
+      linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (voz do navegador; a neural mantém o tom dela).", 0.5, 1.5, 0.05, "vezes") +
       "</section>" +
+      '<section aria-label="Vozes neurais novas"><h2 style="margin-bottom:12px">Vozes novas (neural, no aparelho)</h2>' +
+      '<p class="sub">Vozes brasileiras abertas (Piper) que rodam neste aparelho: ' +
+      "o texto do livro não sai daqui. Cada voz baixa uma vez só, quando você pedir — " +
+      "a primeira vez são cerca de 93 MB no total (voz + motor), então prefira o Wi-Fi. " +
+      "Dá para apagar a voz baixada quando quiser.</p>" +
+      '<div id="lista-vozes-neurais"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
+      '<p class="sub">Créditos: Cadu (dataset CC0) e Faber (dataset CC0, base CC BY 4.0), ' +
+      "do projeto aberto Piper; motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
+      "(GPL-3.0). Nenhuma voz é clone de ninguém.</p></section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
       '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
       '<section style="margin-top:26px" aria-label="Vozes futuras"><h2 style="margin-bottom:12px">Em breve</h2>' +
@@ -1190,6 +1420,7 @@
         definirSetting(chave, valor);
       });
     });
+    renderVozesNeurais(main);
     var vozes = await obterVozes();
     if (vista !== "vozes") return;
     var alvo = $("#lista-vozes");
@@ -1198,7 +1429,7 @@
         "<p>Este navegador não ofereceu vozes de narração. Tente o Chrome/Edge ou instale uma voz em português no aparelho.</p></div>";
       return;
     }
-    var disponiveis = vozes.filter(function (v) { return v.tipo !== "futura"; });
+    var disponiveis = vozes.filter(function (v) { return v.tipo !== "futura" && v.tipo !== "neural"; });
     var reais = disponiveis.filter(function (v) { return vozId(v) !== "navegador-padrao"; });
     var atual = String(settings.vozPadrao || "");
     if (!reais.length) {
@@ -1278,6 +1509,159 @@
     });
   }
 
+
+  var amostraNeuralAudio = null;
+  async function renderVozesNeurais(main) {
+    var alvo = $("#lista-vozes-neurais", main);
+    if (!alvo) return;
+    if (!PiperVoices) {
+      alvo.innerHTML = '<p class="aviso">' + icone("warning") +
+        "As vozes neurais não carregaram neste navegador.</p>";
+      return;
+    }
+    var lista = await PiperVoices.refresh().catch(function () { return PiperVoices.list(); });
+    if (vista !== "vozes" || !$("#lista-vozes-neurais", main)) return;
+    alvo = $("#lista-vozes-neurais", main);
+    var atual = String(settings.vozPadrao || "");
+    alvo.innerHTML = lista.map(function (v) {
+      var emUso = atual === v.id;
+      var acoes = "";
+      if (v.baixada) {
+        acoes =
+          '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(v.id) + '">' +
+          icone("play_arrow") + " Ouvir amostra</button>" +
+          (emUso
+            ? '<span class="selo-futuro">Em uso</span>'
+            : '<button type="button" class="btn btn-primario" data-neural-usar="' + esc(v.id) + '">' +
+              icone("check") + " Usar esta voz</button>") +
+          '<button type="button" class="btn btn-texto" data-neural-apagar="' + esc(v.id) + '">' +
+          icone("delete") + " Apagar download</button>";
+      } else {
+        acoes =
+          '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(v.id) + '">' +
+          icone("download") + " Baixar voz (" + v.primeiraVezMB + " MB)</button>";
+      }
+      return '<div class="voz-item" aria-checked="' + emUso + '">' +
+        '<span class="voz-icone">' + icone("record_voice_over") + "</span>" +
+        '<span class="info"><b>' + esc(v.nome) + "</b><span>" + esc(v.descricao) +
+        " · " + (v.baixada ? "Baixada neste aparelho (" + v.tamanhoMB + " MB)"
+                            : "Download de " + v.primeiraVezMB + " MB, uma vez só") +
+        " · " + esc(v.licenca) + "</span>" +
+        '<span data-neural-status="' + esc(v.id) + '"></span></span>' +
+        '<span class="voz-acoes">' + acoes + "</span></div>";
+    }).join("");
+    $$("[data-neural-baixar]", alvo).forEach(function (b) {
+      b.addEventListener("click", function () {
+        confirmarDownloadVoz(main, lista.filter(function (v) {
+          return v.id === b.dataset.neuralBaixar;
+        })[0]);
+      });
+    });
+    $$("[data-neural-usar]", alvo).forEach(function (b) {
+      b.addEventListener("click", function () {
+        definirSetting("vozPadrao", b.dataset.neuralUsar);
+        toast("Voz neural escolhida para a narração.");
+        renderVozes(main);
+      });
+    });
+    $$("[data-neural-apagar]", alvo).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        await PiperVoices.remove(b.dataset.neuralApagar);
+        if (String(settings.vozPadrao) === b.dataset.neuralApagar) {
+          definirSetting("vozPadrao", "navegador-padrao");
+        }
+        toast("Voz apagada deste aparelho.");
+        renderVozes(main);
+      });
+    });
+    $$("[data-neural-amostra]", alvo).forEach(function (b) {
+      b.addEventListener("click", function () { amostraNeural(main, b); });
+    });
+  }
+  function confirmarDownloadVoz(main, v) {
+    if (!v) return;
+    abrirDialogo("<h2>Baixar a voz " + esc(v.nome) + "?</h2>" +
+      "<p>São <b>" + v.primeiraVezMB + " MB</b> uma única vez" +
+      (v.primeiraVezMB > v.tamanhoMB ? " (a voz e o motor que roda no aparelho)" : "") +
+      ", guardados neste aparelho. Prefira o Wi-Fi. Depois de baixar, a voz " +
+      "funciona sem internet e o texto dos livros não sai daqui.</p>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Agora não</button>' +
+      '<button type="button" class="btn btn-primario" id="dlg-baixar-voz">' +
+      icone("download") + " Baixar " + v.primeiraVezMB + " MB</button></div>");
+    $("#dlg-baixar-voz").addEventListener("click", function () {
+      fecharDialogo();
+      baixarVozNeural(main, v);
+    });
+  }
+  async function baixarVozNeural(main, v) {
+    var status = $('[data-neural-status="' + v.id + '"]', main);
+    function mostrar(html) { if (status) status.innerHTML = html; }
+    mostrar('<span class="progresso" role="progressbar" aria-valuemin="0" ' +
+      'aria-valuemax="100" aria-label="Baixando voz"><i style="width:0%"></i></span>' +
+      '<span class="card-meta" data-neural-progresso-texto>Baixando…</span> ' +
+      '<button type="button" class="btn btn-texto" data-neural-cancelar>Cancelar</button>');
+    var btnCancelar = status && status.querySelector("[data-neural-cancelar]");
+    if (btnCancelar) btnCancelar.addEventListener("click", function () {
+      PiperVoices.cancelDownload(v.id);
+    });
+    try {
+      await PiperVoices.download(v.id, function (recebido, total) {
+        if (!status) return;
+        var pct = total ? Math.min(100, Math.round(recebido / total * 100)) : 0;
+        var barra = status.querySelector(".progresso");
+        var preenchimento = status.querySelector(".progresso i");
+        var texto = status.querySelector("[data-neural-progresso-texto]");
+        if (barra) barra.setAttribute("aria-valuenow", String(pct));
+        if (preenchimento) preenchimento.style.width = pct + "%";
+        if (texto) texto.textContent = "Baixando… " + fmtMB(recebido) +
+          " de " + fmtMB(total) + " (" + pct + "%)";
+      });
+      toast("Voz " + v.nome + " baixada. Ouça a amostra e toque em “Usar esta voz”.");
+      if (vista === "vozes") renderVozes(main);
+    } catch (e) {
+      mostrar("");
+      toast(e && e.message ? e.message : "O download da voz falhou.");
+    }
+  }
+  async function amostraNeural(main, btn) {
+    var id = btn.dataset.neuralAmostra;
+    if (amostraNeuralAudio) {
+      amostraNeuralAudio.pause();
+      amostraNeuralAudio = null;
+      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+      return;
+    }
+    if (Player && Player.state && Player.state.tocando) Player.pause();
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    var textoOriginal = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = "Preparando a voz…";
+    try {
+      var blob = await PiperVoices.synthesize(id,
+        "Olá. Esta é a voz que vai ler os seus livros, direto neste aparelho.",
+        Math.min(2, Math.max(0.5, Number(settings.ritmoVoz) || 1)));
+      var url = URL.createObjectURL(blob);
+      amostraNeuralAudio = new Audio(url);
+      amostraNeuralAudio.onended = function () {
+        URL.revokeObjectURL(url);
+        amostraNeuralAudio = null;
+        btn.innerHTML = textoOriginal;
+      };
+      if (Player && Player.state && Player.state.tocando) Player.pause();
+      btn.disabled = false;
+      btn.innerHTML = icone("pause") + " Parar amostra";
+      await amostraNeuralAudio.play();
+    } catch (e) {
+      if (amostraNeuralAudio) {
+        try { amostraNeuralAudio.pause(); } catch (_) {}
+        amostraNeuralAudio = null;
+      }
+      btn.disabled = false;
+      btn.innerHTML = textoOriginal;
+      toast(e && e.message ? e.message : "A amostra não tocou.");
+    }
+  }
+
   /* ---------------- ajustes completos ---------------- */
   function linhaInterruptor(chave, rotulo, descricao) {
     return '<div class="linha-config"><div class="texto"><div class="rotulo">' + rotulo + "</div>" +
@@ -1315,6 +1699,288 @@
   function secaoAjustes(titulo, iconeNome, corpo) {
     return '<section class="cartao"><h2>' + icone(iconeNome) + " " + titulo + "</h2>" + corpo + "</section>";
   }
+
+  /* ---------------- conta e Drive nos Ajustes ---------------- */
+  function htmlContaAjustes(c) {
+    var contaAtiva = !!(Conta && Conta.ativo());
+    var logadoConta = contaAtiva && c.userId;
+    var titulo = c.nome || (c.teste ? "Modo de teste (sem conta)" : "Conta");
+    var detalhe = c.email || (c.teste
+      ? "Sem conta: livros e estatísticas ficam só neste navegador."
+      : contaAtiva ? "Conta ativa neste site."
+      : "Google em modo de teste (identidade local, sem conta): só a conta testadora entra por enquanto.");
+    var html =
+      '<div class="linha-config"><div class="texto"><div class="rotulo">' + esc(titulo) + "</div>" +
+      '<div class="descricao">' + esc(detalhe) + "</div></div>" +
+      (fotoSegura(c.foto)
+        ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer" style="width:52px;height:52px;border-radius:50%;object-fit:cover">'
+        : "") + "</div>";
+    if (!contaAtiva) {
+      html += '<p class="aviso">' + icone("info") +
+        "Criar conta com e-mail/senha e registrar as estatísticas nela já está " +
+        "pronto no site, mas ainda não foi ativado nesta publicação. " +
+        "Por enquanto, tudo continua neste aparelho.</p>";
+    } else if (logadoConta) {
+      var ultimo = Conta.ultimoSync();
+      html += '<p class="sub">Estatísticas registradas na conta' +
+        (ultimo ? " · sincronizado às " +
+          new Date(ultimo).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+          : "") + ".</p>" +
+        '<div class="acoes-linha">' +
+        '<button type="button" class="btn btn-tonal" id="btn-sync-conta">' +
+        icone("restore") + " Sincronizar agora</button></div>";
+      if (Conta.erroSync() === "outro-dono") {
+        html += '<p class="aviso">' + icone("warning") +
+          "As estatísticas deste aparelho eram de outra conta. Elas não subiram " +
+          "sozinhas para não misturar.</p>" +
+          '<div class="acoes-linha"><button type="button" class="btn btn-tonal" id="btn-sync-forcar">' +
+          "Enviar mesmo assim para esta conta</button></div>";
+      }
+    } else {
+      html += '<p class="sub">Entre com e-mail/senha ou Google na tela inicial ' +
+        "para as estatísticas ficarem registradas na conta.</p>";
+    }
+    html += '<div class="acoes-linha"><button type="button" class="btn btn-contorno" id="btn-sair">' +
+      icone("logout") + " Sair</button></div>";
+    return html;
+  }
+  function ligarContaAjustes(main) {
+    var btn = $("#btn-sync-conta", main);
+    if (btn) btn.addEventListener("click", async function () {
+      btn.disabled = true;
+      var ok = await Conta.sincronizar();
+      toast(ok ? "Estatísticas sincronizadas com a conta."
+               : "Não sincronizou agora; continua guardado neste aparelho.");
+      renderAjustes(main);
+    });
+    var forcar = $("#btn-sync-forcar", main);
+    if (forcar) forcar.addEventListener("click", async function () {
+      var ok = await Conta.sincronizar(true);
+      toast(ok ? "Estatísticas enviadas para esta conta." : "Não sincronizou agora.");
+      renderAjustes(main);
+    });
+  }
+
+  function htmlDriveAjustes() {
+    var cfg = Drive ? Drive.config() : {};
+    var html =
+      '<p class="sub">Para quem quiser: guarde no seu Google Drive uma cópia de ' +
+      "<b>só o arquivo do livro</b> (EPUB/PDF original), na pasta que você escolher. " +
+      "Estatísticas, marcadores, progresso, áudio e texto extraído <b>não</b> vão para o Drive — " +
+      "estatísticas ficam na conta/site.</p>";
+    if (!Drive || !Drive.ativo()) {
+      return html + '<p class="aviso">' + icone("cloud_off") +
+        "Backup no Drive ainda não configurado neste site. Sem ativar, nada sai deste aparelho.</p>";
+    }
+    if (!Drive.conectado()) {
+      html += '<p class="aviso">' + icone("shield") +
+        "Ao conectar, o Google pede uma permissão extra, mínima: o app só enxerga " +
+        "arquivos que ele mesmo guardar ou que você escolher — não vê o resto do seu Drive. " +
+        "Em modo de teste, só a conta testadora entra por enquanto. " +
+        "A permissão dura cerca de 1 hora e não fica guardada; sem o site aberto, nada é enviado.</p>" +
+        (cfg.folderName
+          ? '<p class="sub">Pasta escolhida: <b>' + esc(cfg.folderName) + "</b>" +
+            (cfg.email ? " · " + esc(cfg.email) : "") + "</p>"
+          : "") +
+        '<div class="acoes-linha"><button type="button" class="btn btn-primario" id="btn-drive-conectar">' +
+        icone("cloud_upload") + " Conectar Google Drive</button></div>";
+      return html;
+    }
+    html += '<p class="sub">Conectado' + (cfg.email ? " como <b>" + esc(cfg.email) + "</b>" : "") +
+      (cfg.folderName ? " · pasta <b>" + esc(cfg.folderName) + "</b>" : " · nenhuma pasta escolhida ainda") +
+      ".</p>" +
+      '<p class="sub">O app enxerga só os backups que ele guardar. Copiar um EPUB para a pasta ' +
+      "pelo site do Drive não faz ele aparecer aqui. Os backups ocupam espaço da sua conta Google. " +
+      "Pasta compartilhada expõe os livros a quem tem acesso a ela.</p>" +
+      '<div class="acoes-linha">' +
+      '<button type="button" class="btn btn-tonal" id="btn-drive-pasta">' +
+      icone("folder_open") + " Escolher pasta</button>" +
+      '<button type="button" class="btn btn-tonal" id="btn-drive-pasta-propria">' +
+      icone("add") + " Criar pasta “Audiolivros — Backup”</button>" +
+      (cfg.folderId
+        ? '<button type="button" class="btn btn-primario" id="btn-drive-backup">' +
+          icone("cloud_upload") + " Fazer backup dos livros</button>" +
+          '<button type="button" class="btn btn-tonal" id="btn-drive-restaurar">' +
+          icone("restore") + " Restaurar do Drive</button>"
+        : "") +
+      "</div>" +
+      '<div id="drive-status" style="margin-top:10px"></div>' +
+      '<div class="acoes-linha" style="margin-top:10px">' +
+      '<button type="button" class="btn btn-texto" id="btn-drive-desconectar">Desconectar neste aparelho</button>' +
+      '<button type="button" class="btn btn-texto" id="btn-drive-revogar">Revogar permissão no Google</button></div>';
+    return html;
+  }
+  function atualizarDriveAjustes(main) {
+    var alvo = $("#drive-ajustes", main);
+    if (!alvo) return;
+    alvo.innerHTML = htmlDriveAjustes();
+    ligarDriveAjustes(main);
+  }
+  function ligarDriveAjustes(main) {
+    var conectar = $("#btn-drive-conectar", main);
+    if (conectar) conectar.addEventListener("click", async function () {
+      conectar.disabled = true;
+      try {
+        await Drive.conectar(conta().email || "");
+        toast("Drive conectado. Agora escolha a pasta do backup.");
+      } catch (e) {
+        toast(e && e.message ? e.message : "Não conectou ao Drive.");
+      }
+      atualizarDriveAjustes(main);
+    });
+    var pasta = $("#btn-drive-pasta", main);
+    if (pasta) pasta.addEventListener("click", async function () {
+      try {
+        var escolhida = await Drive.escolherPasta();
+        toast("Pasta do backup: " + escolhida.folderName);
+      } catch (e) { toast(e && e.message ? e.message : "Pasta não escolhida."); }
+      atualizarDriveAjustes(main);
+    });
+    var propria = $("#btn-drive-pasta-propria", main);
+    if (propria) propria.addEventListener("click", async function () {
+      try {
+        var criada = await Drive.criarPastaPropria();
+        toast("Pasta do backup: " + criada.folderName);
+      } catch (e) { toast(e && e.message ? e.message : "Não criei a pasta."); }
+      atualizarDriveAjustes(main);
+    });
+    var backup = $("#btn-drive-backup", main);
+    if (backup) backup.addEventListener("click", function () { backupTodosDrive(main); });
+    var restaurar = $("#btn-drive-restaurar", main);
+    if (restaurar) restaurar.addEventListener("click", function () { dialogoRestaurarDrive(main); });
+    var desconectar = $("#btn-drive-desconectar", main);
+    if (desconectar) desconectar.addEventListener("click", function () {
+      Drive.desconectarLocal();
+      toast("Drive desconectado neste aparelho. Permissão e arquivos continuam no Google.");
+      atualizarDriveAjustes(main);
+    });
+    var revogar = $("#btn-drive-revogar", main);
+    if (revogar) revogar.addEventListener("click", function () {
+      abrirDialogo("<h2>Revogar a permissão no Google?</h2>" +
+        "<p>O app perde o acesso ao Drive e a permissão do login Google também é revogada " +
+        "(você entra de novo quando quiser). Os arquivos de backup <b>não</b> são apagados.</p>" +
+        '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
+        '<button type="button" class="btn btn-perigo" id="dlg-revogar">Revogar</button></div>');
+      $("#dlg-revogar").addEventListener("click", async function () {
+        fecharDialogo();
+        await Drive.revogar();
+        toast("Permissão revogada no Google.");
+        atualizarDriveAjustes(main);
+      });
+    });
+  }
+  var backupDriveRodando = false;
+  async function backupTodosDrive(main) {
+    if (backupDriveRodando) return;
+    backupDriveRodando = true;
+    var btnBackup = $("#btn-drive-backup", main);
+    if (btnBackup) btnBackup.disabled = true;
+    var status = $("#drive-status", main);
+    function mostrar(txt) {
+      if (status) status.innerHTML = '<p class="card-meta">' + icone("schedule") + esc(txt) + "</p>";
+    }
+    try {
+      var metas = await DB.allOriginalMeta();
+      var porLivro = {};
+      metas.forEach(function (m) { porLivro[m.livroId] = m; });
+      var comOriginal = livros.filter(function (l) { return porLivro[l.id]; });
+      var semOriginal = livros.length - comOriginal.length;
+      if (!comOriginal.length) {
+        mostrar("Nenhum livro tem o arquivo original neste aparelho ainda. " +
+          "Importe um livro novo ou anexe o original na página do livro.");
+        return;
+      }
+      var enviados = 0, jaEstavam = 0, falhas = 0;
+      for (var i = 0; i < comOriginal.length; i++) {
+        var livro = comOriginal[i];
+        var meta = porLivro[livro.id];
+        mostrar("Backup " + (i + 1) + " de " + comOriginal.length + ": " + livro.titulo + "…");
+        try {
+          var blob = await DB.getOriginalBlob(livro.id);
+          var resultado = await Drive.backupLivro(livro, meta, blob, function (feito, total) {
+            mostrar("Enviando “" + livro.titulo + "”: " + fmtMB(feito) + " de " + fmtMB(total) + "…");
+          });
+          await DB.updateOriginalMeta(livro.id, {
+            driveFileId: resultado.fileId, backupEm: Date.now()
+          });
+          if (resultado.jaEstava) jaEstavam++; else enviados++;
+        } catch (e) {
+          falhas++;
+          if (!Drive.conectado()) throw e;
+        }
+      }
+      mostrar("Backup pronto: " + enviados + " enviado(s), " + jaEstavam +
+        " já estava(m) lá" + (falhas ? ", " + falhas + " falhou(aram)" : "") +
+        (semOriginal ? ". " + semOriginal + " livro(s) sem arquivo original neste aparelho " +
+          "(anexe na página do livro para incluir)." : "."));
+      toast("Backup no Drive concluído.");
+    } catch (e) {
+      atualizarDriveAjustes(main);
+      var statusNovo = $("#drive-status", main);
+      if (statusNovo) {
+        statusNovo.innerHTML = '<p class="aviso">' + icone("warning") +
+          esc(e && e.message ? e.message : "O backup falhou.") + "</p>";
+      }
+      toast(e && e.message ? e.message : "O backup falhou.");
+    } finally {
+      backupDriveRodando = false;
+      var btn = $("#btn-drive-backup", main);
+      if (btn) btn.disabled = false;
+    }
+  }
+  async function dialogoRestaurarDrive(main) {
+    abrirDialogo("<h2>Restaurar do Drive</h2><p>Procurando os backups guardados pelo app…</p>");
+    try {
+      var arquivos = await Drive.listarBackups();
+      var metas = DB && DB.allOriginalMeta ? await DB.allOriginalMeta() : [];
+      var hashesLocais = {};
+      metas.forEach(function (m) { if (m.sha256) hashesLocais[m.sha256] = true; });
+      if (!arquivos.length) {
+        abrirDialogo("<h2>Restaurar do Drive</h2>" +
+          "<p>Nenhum backup guardado pelo app foi encontrado. Só aparecem os livros " +
+          "que o próprio Audiolivros enviou.</p>" +
+          '<div class="acoes"><button type="button" class="btn btn-primario" data-fechar>Entendi</button></div>');
+        return;
+      }
+      abrirDialogo("<h2>Restaurar do Drive</h2>" +
+        "<p>Baixa o arquivo original e importa de novo (você confirma os dados). " +
+        "Progresso, marcadores e estatísticas não vêm do Drive.</p>" +
+        arquivos.map(function (f) {
+          var jaTem = f.appProperties && hashesLocais[f.appProperties.sha256];
+          return '<div class="linha-config"><div class="texto"><div class="rotulo">' +
+            esc(f.name || "Livro") + '</div><div class="descricao">' +
+            fmtMB(Number(f.size) || 0) +
+            (jaTem ? " · já está na biblioteca" : "") + "</div></div>" +
+            (jaTem ? '<span class="selo-futuro">Na biblioteca</span>'
+              : '<button type="button" class="btn btn-tonal" data-restaurar="' + esc(f.id) +
+                '" data-nome="' + esc(f.name || "livro.epub") + '">' +
+                icone("download") + " Restaurar</button>") + "</div>";
+        }).join("") +
+        '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Fechar</button></div>');
+      $$("[data-restaurar]").forEach(function (b) {
+        b.addEventListener("click", async function () {
+          b.disabled = true;
+          b.textContent = "Baixando…";
+          try {
+            var blob = await Drive.baixarBackup(b.dataset.restaurar);
+            if (blob.size > 200 * 1000 * 1000) throw new Error("Arquivo maior que o limite de importação.");
+            var file = new File([blob], b.dataset.nome, { type: blob.type || "" });
+            fecharDialogo();
+            processarArquivo(file);
+          } catch (e) {
+            b.disabled = false;
+            b.textContent = "Restaurar";
+            toast(e && e.message ? e.message : "Não consegui baixar do Drive.");
+          }
+        });
+      });
+    } catch (e) {
+      abrirDialogo("<h2>Restaurar do Drive</h2><p>" +
+        esc(e && e.message ? e.message : "Não consegui listar os backups.") + "</p>" +
+        '<div class="acoes"><button type="button" class="btn btn-primario" data-fechar>Entendi</button></div>');
+    }
+  }
+
   async function renderAjustes(main) {
     var c = conta();
     var totalMarcadores = 0;
@@ -1363,7 +2029,8 @@
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "Voz criada (VoiceStudio) e “minha voz” chegam numa fase futura — a segunda, só com o seu consentimento.</p>") +
+        "Vozes neurais Cadu e Faber estão na tela de Vozes (download uma vez, rodam no aparelho). " +
+        "“Minha voz” clonada continua futura, só com o seu consentimento.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
         [["mostrarContinuar", "Prateleira “Continuar ouvindo”"], ["mostrarQuero", "Prateleira “Quero ouvir”"],
@@ -1386,7 +2053,7 @@
           "Limite honesto: muitos navegadores não informam o tipo de conexão; nesses casos não dá " +
           "para distinguir Wi-Fi de celular e a busca pode acontecer.") +
         '<p class="aviso">' + icone("cloud_off") +
-        "Guardar o áudio no Google Drive (pasta própria do app) é da Fase 2. Por ora, tudo fica neste navegador.</p>") +
+        "Backup opcional no Google Drive (só o livro) fica na seção Backup abaixo. Sem ativar, tudo fica neste navegador.</p>") +
 
       secaoAjustes("Leitura acompanhada", "menu_book",
         linhaInterruptor("destaqueFrase", "Destacar a frase atual", "A frase narrada fica destacada e a tela rola junto.") +
@@ -1398,20 +2065,12 @@
         linhaInterruptor("altoContraste", "Alto contraste", "Texto e bordas mais fortes.") +
         linhaInterruptor("reduzirAnimacoes", "Reduzir animações", "Desliga quiques e transições.")) +
 
-      secaoAjustes("Conta", "person",
-        '<div class="linha-config"><div class="texto"><div class="rotulo">' +
-        esc(c.nome || (c.teste ? "Modo de teste" : "Conta")) + "</div>" +
-        '<div class="descricao">' + esc(c.email || (c.teste
-          ? "Sem login Google configurado — seus dados ficam só neste navegador."
-          : "Login Google ativo.")) + "</div></div>" +
-        (fotoSegura(c.foto) ? '<img src="' + esc(c.foto) + '" alt="" referrerpolicy="no-referrer" style="width:52px;height:52px;border-radius:50%;object-fit:cover">' : "") +
-        "</div>" +
-        '<p class="aviso">' + icone("cloud_off") +
-        "Google Drive (pasta própria do app, com o áudio guardado lá) chega na Fase 2.</p>" +
-        '<div class="acoes-linha"><button type="button" class="btn btn-contorno" id="btn-sair">' +
-        icone("logout") + " Sair</button></div>") +
+      secaoAjustes("Conta", "person", htmlContaAjustes(c)) +
 
-      secaoAjustes("Backup", "backup",
+      secaoAjustes("Backup no Google Drive (opcional)", "cloud_upload",
+        '<div id="drive-ajustes">' + htmlDriveAjustes() + "</div>") +
+
+      secaoAjustes("Backup em arquivo", "backup",
         '<p class="sub">Exporte a biblioteca (livros, capítulos, marcadores e ajustes — sem os dados da conta) num arquivo JSON e importe de volta quando quiser.</p>' +
         '<p class="aviso">' + icone("warning") +
         "O backup contém o texto completo dos seus livros, sem criptografia — guarde o arquivo num lugar seguro. " +
@@ -1430,13 +2089,17 @@
         '<div class="estatistica"><b id="stat-hoje">…</b><span>ouvidas hoje</span></div>' +
         '<div class="estatistica"><b id="stat-semana">…</b><span>ouvidas em 7 dias</span></div>' +
         '<div class="estatistica"><b id="stat-total">…</b><span>ouvidas no total</span></div></div>' +
-        '<p class="sub" style="margin-top:12px">Tempo real de narração, contado neste aparelho — nada sai daqui. ' +
-        'A duração de cada livro continua sendo uma estimativa (≈).</p>') +
+        '<p class="sub" style="margin-top:12px">Tempo real de narração. ' +
+        (Conta && Conta.ativo() && c.userId
+          ? "Logado, as estatísticas ficam registradas na sua conta e voltam em outro aparelho (pelo maior valor de cada dia)."
+          : "Sem conta, ficam só neste aparelho.") +
+        ' A duração de cada livro continua sendo uma estimativa (≈).</p>') +
 
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — biblioteca pessoal e privada, igual ao app Android. ' +
-        "Importe EPUB/PDF, confirme os metadados antes de salvar e ouça com a voz leve do navegador. " +
-        "Voz criada, sua voz (com consentimento) e Drive vêm nas próximas fases.</p>" +
+        "Importe EPUB/PDF, confirme os metadados antes de salvar e ouça com a voz do navegador " +
+        "ou com as vozes neurais Cadu/Faber no aparelho. Com a conta ativada, ela registra as estatísticas; " +
+        "backup no Drive é opcional e salva só o livro.</p>" +
         '<p class="sub">Custo: R$ 0 — hospedagem estática e APIs gratuitas de metadados ' +
         "(BrasilAPI e Open Library; ao importar, só título, autor ou ISBN saem para a busca automática de metadados — a confirmação é para salvar).</p>" +
         '<p class="sub">Privacidade: livros e ajustes ficam neste navegador. Fontes/ícones e o login ' +
@@ -1474,7 +2137,10 @@
         if (chave === "desfoque") sincronizarDesfoquePlayer();
       });
     });
-    $("#btn-sair").addEventListener("click", sair);
+    var btnSair = $("#btn-sair");
+    if (btnSair) btnSair.addEventListener("click", sair);
+    ligarContaAjustes(main);
+    ligarDriveAjustes(main);
     $("#btn-exportar").addEventListener("click", exportarBackup);
     $("#btn-importar-backup").addEventListener("click", function () { $("#input-backup").click(); });
     if (DB && DB.listeningSecondsSince) {
@@ -1501,7 +2167,8 @@
       if (!el) return;
       var v = vozes.filter(function (x) { return String(vozId(x)) === String(settings.vozPadrao || ""); })[0];
       el.textContent = v
-        ? vozNome(v) + " · " + (v.online ? "Online" : v.local ? "Local" : "Indisponível")
+        ? vozNome(v) + " · " + (v.tipo === "neural" ? "Neural, no aparelho"
+            : v.online ? "Online" : v.local ? "Local" : "Indisponível")
         : "Voz leve do navegador (padrão em português, se houver).";
     });
   }
@@ -1551,6 +2218,29 @@
       b.addEventListener("click", fecharDialogo);
     });
     if (!d.open) d.showModal();
+  }
+  // Diálogo com Promise: Esc/fechar resolve como cancelamento,
+  // nunca deixa o fluxo pendente.
+  function dialogoEscolha(html, botoes) {
+    return new Promise(function (resolve) {
+      var resolvido = false;
+      function fim(valor) {
+        if (resolvido) return;
+        resolvido = true;
+        fecharDialogo();
+        resolve(valor);
+      }
+      abrirDialogo(html);
+      var d = $("#dialogo");
+      d.addEventListener("close", function aoFechar() {
+        d.removeEventListener("close", aoFechar);
+        fim("cancelar");
+      });
+      botoes.forEach(function (b) {
+        var el = $(b[0]);
+        if (el) el.addEventListener("click", function () { fim(b[1]); });
+      });
+    });
   }
   function fecharDialogo() {
     var d = $("#dialogo");
@@ -2043,11 +2733,45 @@
       e.target.value = "";
       if (f) importarBackup(f);
     });
+    $("#input-original").addEventListener("change", async function (e) {
+      var f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      var livro = livroPorId(livroAnexarOriginalId);
+      livroAnexarOriginalId = null;
+      if (!f || !livro) return;
+      try {
+        toast("Conferindo o arquivo…");
+        var parsed = await Importer.parseFile(f);
+        var tituloArquivo = fold(parsed.titulo || "");
+        var tituloLivro = fold(livro.titulo || "");
+        var pareceOutro = tituloArquivo && tituloLivro &&
+          tituloArquivo.indexOf(tituloLivro) < 0 && tituloLivro.indexOf(tituloArquivo) < 0;
+        if (pareceOutro) {
+          var escolhaAnexar = await dialogoEscolha(
+            "<h2>Parece outro livro</h2>" +
+            "<p>O arquivo se chama “" + esc(parsed.titulo) + "” e este livro é “" +
+            esc(livro.titulo) + "”. Anexar mesmo assim como original dele?</p>" +
+            '<div class="acoes"><button type="button" class="btn btn-texto" id="anexar-nao">Cancelar</button>' +
+            '<button type="button" class="btn btn-primario" id="anexar-sim">Anexar mesmo assim</button></div>',
+            [["#anexar-nao", "cancelar"], ["#anexar-sim", "sim"]]);
+          if (escolhaAnexar !== "sim") return;
+        }
+        var guardou = await guardarOriginal(livro.id, f);
+        if (guardou) toast("Arquivo original anexado. Já dá para fazer backup no Drive.");
+        if (vista === "detalhe") renderDetalhe($("#conteudo"));
+      } catch (erro) {
+        toast(erro && erro.message ? erro.message : "Não consegui anexar esse arquivo.");
+      }
+    });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && playerAberto) fecharPlayer();
       var digitando = /INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName || "");
-      if (e.code === "Space" && !digitando && estadoPlayer().bookId != null &&
-          !$("#dialogo").open && document.activeElement.tagName !== "BUTTON") {
+      var focoInterativo = document.activeElement &&
+        document.activeElement.closest &&
+        document.activeElement.closest("button, a, [role='radio'], [role='tab'], [tabindex]");
+      if (e.code === "Space" && !digitando && !focoInterativo &&
+          !$("#app").hidden && estadoPlayer().bookId != null &&
+          !$("#dialogo").open) {
         e.preventDefault();
         Player.toggle();
       }
@@ -2069,6 +2793,22 @@
     carregarSettings();
     aplicarSettings();
     ligarEventos();
+    ligarLogin();
+    if (PiperVoices) PiperVoices.refresh().catch(function () {});
+    if (Conta) {
+      Conta.onChange(function (estado) {
+        if (estado.evento === "recuperacao") { dialogoNovaSenha(); return; }
+        if (estado.evento === "sync-outro-dono" && vista === "ajustes") {
+          renderAjustes($("#conteudo"));
+        }
+        if (estado.evento === "saiu" && conta().userId) {
+          settings.conta = Object.assign({}, conta(),
+            { logado: false, userId: "", provedor: "" });
+          salvarSettings();
+          if (vista === "ajustes") renderAjustes($("#conteudo"));
+        }
+      });
+    }
     document.body.classList.add("sem-mini");
     if (DB && DB.open) { try { await DB.open(); } catch (e) { /* allBooks avisa */ } }
     await recarregarLivros();
@@ -2093,8 +2833,21 @@
       });
     }
     var c0 = conta();
-    // Sessão Google restaurada só vale até o exp do JWT; expirada (ou
-    // sem expiração conhecida) = deslogado, sem fingir sessão eterna.
+    // Conta própria: sessão restaurada pelo serviço de conta.
+    if (Conta && Conta.ativo()) {
+      var perfil = await Conta.init();
+      if (perfil) {
+        entrarComPerfil(perfil);
+        renderMiniPlayer();
+        return;
+      }
+      if (c0.userId) {
+        settings.conta = Object.assign({}, c0, { logado: false, userId: "" });
+        salvarSettings();
+        c0 = conta();
+      }
+    }
+    // Sessão Google (modo de teste) só vale até o exp do JWT.
     var sessaoValida = c0.logado && (c0.teste ||
       (Number(c0.expiraEm) && Number(c0.expiraEm) > Date.now()));
     if (sessaoValida) {
