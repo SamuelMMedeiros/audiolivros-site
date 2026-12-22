@@ -1,0 +1,125 @@
+# Audiolivros — site
+
+Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
+importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
+antes de salvar (sempre), ouvir com a voz leve do
+navegador, prateleiras, busca com filtros, marcadores com nota, leitura
+acompanhada com destaque por frase, timer de sono, velocidade, ajustes
+completos e backup em JSON. HTML/CSS/JS puro, sem framework e sem build.
+Nenhum nome do dono aparece no site.
+
+## Estrutura
+
+```
+index.html          casca: login, navegação, mini-player, player
+css/styles.css      Material 3 Expressive (índigo/violeta claro/escuro)
+js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, player
+js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
+js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
+js/player.js        narração (Web Speech), vozes, timer de sono
+netlify.toml        publicação + cache curto em CSS/JS/HTML
+```
+
+Assets são versionados no endereço (`?v=3`) e o `netlify.toml` manda
+`max-age=0, must-revalidate` em HTML/CSS/JS — o celular nunca pega HTML novo
+com CSS antigo. Ao publicar uma versão nova, suba o `?v=` no `index.html`.
+
+## Publicar (Netlify + GitHub)
+
+1. Suba esta pasta para um repositório no GitHub.
+2. No Netlify: **Add new site → Import an existing project**, escolha o repo.
+   Build command: vazio. Publish directory: `.` (já está no `netlify.toml`).
+3. Pronto: cada push publica de novo. Custo **R$ 0** no plano gratuito
+   (site estático, sem servidor e sem banco remoto — os dados ficam no
+   navegador de quem usa, via IndexedDB/localStorage).
+
+Também funciona em qualquer hospedagem estática (GitHub Pages, etc.), mas o
+login Google exige HTTPS e a origem cadastrada (abaixo).
+
+## Login Google (opcional, recomendado)
+
+Sem configuração, o site abre em **modo de teste rotulado** (dados só neste
+navegador). Para ativar o login real com Google Identity Services:
+
+1. No [Google Cloud Console](https://console.cloud.google.com/), crie um
+   projeto e configure a tela de consentimento OAuth (uso pessoal/externo).
+2. **APIs e serviços → Credenciais → Criar credenciais → ID do cliente OAuth**,
+   tipo **Aplicativo da Web**.
+3. Em **Origens JavaScript autorizadas**, adicione a URL do site
+   (ex.: `https://seu-site.netlify.app`) e, para testar local,
+   `http://localhost:8888`.
+4. Copie o Client ID e cole no `content` da meta
+   `audiolivros-google-client-id` no `index.html` (sem script inline,
+   que a CSP bloqueia). Nunca invente um ID — sem ele, o modo de teste assume.
+
+O login só identifica a conta (nome, e-mail, foto) para a tela de Conta; os
+livros continuam locais. A sessão restaurada vale só até a expiração do
+token Google (`exp` do JWT): expirada, volta para a tela de entrada/modo de
+teste. Sincronização e áudio no Google Drive (pasta própria do app) são da
+**Fase 2** e estão rotulados assim nos Ajustes.
+
+## Privacidade e limites de API
+
+- Uso **pessoal e privado**. Livros, capítulos, marcadores e ajustes ficam no
+  aparelho (IndexedDB/localStorage).
+- **Backup**: o JSON exportado contém o **texto completo dos livros, sem
+  criptografia** — guarde num lugar seguro. Ele **não leva os dados da
+  conta** (nome, e-mail, foto nem expiração da sessão vão em
+  `configuracoes`). Importar restaura os ajustes (mantendo a conta
+  atual), **adiciona** os livros (importar o mesmo backup de novo
+  duplica) e mescla as estatísticas pelo maior valor de cada dia, sem
+  dobrar o tempo ouvido.
+- Ao importar, a busca de metadados é **automática**: só **título, autor
+  ou ISBN** saem do aparelho para buscar capa/sinopse, e você **confirma
+  sempre antes de salvar**, mesmo com resultado único (a confirmação é
+  para salvar, não para buscar). O **cache de metadados** guarda o
+  candidato encontrado, **incluindo a URL da capa dele** — mas essa URL
+  **não é exibida como hotlink**: a capa só é baixada depois que você
+  seleciona o resultado, vira arquivo local validado (host conhecido,
+  tipo, tamanho e magic bytes) e o livro salvo não guarda URL remota
+  (falhou, fica a capa do arquivo ou o placeholder). Registro antigo ou
+  de backup com `capaUrl` remota também **não é exibido**: fica o
+  placeholder até existir capa local.
+- Metadados usam APIs gratuitas sem chave: **BrasilAPI** (ISBN) e
+  **Open Library** (busca e capas). Limites práticos: fila serial com
+  espaçamento de 1,1s entre chamadas (capa incluída), timeout de 10s
+  cobrindo a resposta inteira e até 2 novas tentativas com espera
+  crescente em 429/403/5xx/rede. Cache positivo é permanente; cache
+  negativo (30 dias) só quando a fonte confirma que não achou
+  (404/400/lista vazia) — erro transitório nunca envenena o cache.
+  Se a fonte cair, a importação continua: você confirma os dados do
+  arquivo na mão.
+- **“Metadados só no Wi-Fi”**: quando o navegador informa que a conexão é
+  de celular (`navigator.connection.type`), a busca espera. Limite
+  honesto: muitos navegadores não informam o tipo de conexão (a
+  velocidade estimada não distingue Wi-Fi de celular); nesses casos a
+  busca pode acontecer, e o ajuste declara isso na tela.
+- **Voz**: por padrão, só voz **local** do aparelho
+  (`voice.localService`) — o texto narrado não sai daqui. Voz **online**
+  pode enviar o texto ao fornecedor da voz e só é usada se você ligar
+  “Permitir voz online” em Vozes/Ajustes (desligado de fábrica); cada voz
+  é rotulada Local/Online na lista, inclusive a entrada “padrão”, pelo
+  tipo da voz que seria realmente escolhida (sem voz utilizável, ela
+  aparece como indisponível, nunca como Local). Sem voz pt-BR local e sem essa
+  permissão, o site avisa e orienta instalar uma voz do aparelho.
+  Voz criada no VoiceStudio e clonagem da própria voz (só com
+  consentimento explícito) são fases futuras, rotuladas na tela Vozes.
+- **Serviços de terceiros** (veem IP e navegador de quem acessa, como em
+  qualquer site): fontes e ícones do Google Fonts (Roboto Flex, Fraunces
+  e Material Symbols Rounded), login em `accounts.google.com`, leitor de
+  PDF (PDF.js oficial da Mozilla, versão pinada) via CDN jsDelivr
+  (`cdn.jsdelivr.net` — só o código da biblioteca; o PDF é lido
+  localmente) e as bases de metadados/capas acima. A CSP do
+  `netlify.toml` libera só esses hosts, sem `https:` genérico.
+- EPUB com DRM (encryption.xml com algoritmo de proteção, `rights.xml`
+  ou licença LCP) não abre, com mensagem específica; `encryption.xml`
+  ilegível é tratado como protegido, nunca passa em silêncio.
+
+## Rodar local
+
+```bash
+npx serve .        # ou qualquer servidor estático
+```
+
+Abrir o `index.html` direto do disco (`file://`) limita IndexedDB e o login
+Google — prefira um servidor local.

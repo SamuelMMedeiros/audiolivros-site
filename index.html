@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="claro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Audiolivros — sua biblioteca pessoal de audiolivros gerados a partir dos seus livros.">
+<meta name="theme-color" content="#4f46e5">
+<title>Audiolivros</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f46e5'/%3E%3Cg fill='white'%3E%3Crect x='14' y='24' width='6' height='16' rx='3'/%3E%3Crect x='24' y='16' width='6' height='32' rx='3'/%3E%3Crect x='34' y='22' width='6' height='20' rx='3'/%3E%3Crect x='44' y='28' width='6' height='8' rx='3'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700;8..144,800&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&icon_names=add,arrow_back,auto_stories,backup,bar_chart,bedtime,bookmark,bookmark_add,bookmarks,check,chevron_left,chevron_right,close,cloud_off,collections_bookmark,contrast,dark_mode,delete,directions_car,download,edit,expand_more,filter_list,format_size,graphic_eq,headphones,info,library_books,light_mode,logout,menu_book,mic,more_vert,motion_photos_off,pause,person,play_arrow,playlist_play,queue_music,record_voice_over,replay,restart_alt,restore,schedule,search,settings,shield,skip_next,skip_previous,smartphone,sort,speed,storage,touch_app,tune,upload,upload_file,visibility,volume_up,warning" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css?v=3">
+<!-- Login Google (opcional): cole o Client ID do Google Cloud Console
+     (OAuth 2.0, tipo "Aplicativo da Web") no content abaixo para ativar
+     o login real. Vazio = modo de teste rotulado. Nunca invente um ID.
+     Sem script inline: a CSP do site bloqueia script embutido. -->
+<meta name="audiolivros-google-client-id" content="">
+</head>
+<body>
+<a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+<!-- Tela de entrada (login Google ou modo de teste) -->
+<section id="tela-login" class="tela-login" hidden aria-labelledby="login-titulo">
+  <div class="login-card">
+    <div class="logo logo-grande" aria-hidden="true"><span class="msr fill">graphic_eq</span></div>
+    <h1 id="login-titulo">Audiolivros</h1>
+    <p class="login-sub">Sua biblioteca pessoal, narrada do seu jeito.<br>Importe um EPUB, PDF, TXT, MD ou HTML e ouça onde estiver.</p>
+    <div id="google-btn" class="google-btn"></div>
+    <p id="login-aviso" class="login-aviso" role="status"></p>
+    <button id="btn-modo-teste" class="btn btn-tonal btn-grande" type="button" hidden>
+      <span class="msr" aria-hidden="true">visibility</span> Entrar em modo de teste
+    </button>
+    <p class="login-nota">Uso pessoal e privado. Seus livros ficam neste aparelho/navegador;
+      ao importar, só título, autor ou ISBN saem daqui para a busca automática de
+      metadados — a sua confirmação é para salvar o livro.
+      Por padrão, só voz local; voz online só se você permitir.</p>
+  </div>
+</section>
+
+<div id="app" hidden>
+  <!-- Barra superior (tablet/desktop) -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button class="marca" type="button" data-nav="biblioteca" aria-label="Audiolivros — ir para a biblioteca">
+        <span class="logo" aria-hidden="true"><span class="msr fill">graphic_eq</span></span>
+        <span class="marca-nome">Audio<strong>livros</strong></span>
+      </button>
+      <nav class="nav-topo" aria-label="Navegação principal">
+        <button type="button" data-nav="biblioteca"><span class="msr" aria-hidden="true">library_books</span>Biblioteca</button>
+        <button type="button" data-nav="busca"><span class="msr" aria-hidden="true">search</span>Busca</button>
+        <button type="button" data-nav="vozes"><span class="msr" aria-hidden="true">graphic_eq</span>Vozes</button>
+        <button type="button" data-nav="ajustes"><span class="msr" aria-hidden="true">settings</span>Ajustes</button>
+      </nav>
+      <div class="topbar-acoes">
+        <button class="btn btn-primario" type="button" data-acao="importar">
+          <span class="msr" aria-hidden="true">upload</span> Importar
+        </button>
+        <button id="btn-conta" class="avatar-btn" type="button" data-nav="ajustes" aria-label="Conta e ajustes">
+          <span class="msr" aria-hidden="true">person</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="conteudo" class="conteudo" tabindex="-1"></main>
+
+  <!-- Mini-player inferior largo -->
+  <div id="mini-player" class="mini-player" hidden></div>
+
+  <!-- Barra inferior (celular) -->
+  <nav class="nav-inferior" aria-label="Navegação principal">
+    <button type="button" data-nav="biblioteca"><span class="msr" aria-hidden="true">library_books</span><span>Biblioteca</span></button>
+    <button type="button" data-nav="busca"><span class="msr" aria-hidden="true">search</span><span>Busca</span></button>
+    <span class="nav-espaco" aria-hidden="true"></span>
+    <button type="button" data-nav="vozes"><span class="msr" aria-hidden="true">graphic_eq</span><span>Vozes</span></button>
+    <button type="button" data-nav="ajustes"><span class="msr" aria-hidden="true">settings</span><span>Ajustes</span></button>
+  </nav>
+  <button id="fab-importar" class="fab-importar" type="button" data-acao="importar">
+    <span class="msr" aria-hidden="true">upload</span> Importar
+  </button>
+</div>
+
+<!-- Player em tela cheia -->
+<section id="player" class="player" hidden aria-label="Tocando agora"></section>
+
+<!-- Diálogo genérico (confirmar, nota do marcador, menus) -->
+<dialog id="dialogo" class="dialogo" aria-labelledby="dialogo-titulo">
+  <div id="dialogo-corpo"></div>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<input id="input-arquivo" type="file" accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm,application/epub+zip,application/pdf,text/plain,text/markdown,text/html" hidden>
+<input id="input-backup" type="file" accept=".json,application/json" hidden>
+
+<script src="js/data.js?v=3"></script>
+<script src="js/importer.js?v=3"></script>
+<script src="js/player.js?v=3"></script>
+<script src="js/app.js?v=3"></script>
+</body>
+</html>

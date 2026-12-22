@@ -1,0 +1,44 @@
+# Audiolivros — site pessoal/privado, HTML/CSS/JS puro, sem build.
+[build]
+  publish = "."
+  command = ""
+
+# Assets versionados no endereço (?v=3), mas sem cache longo em CSS/JS/HTML:
+# o celular nunca pega HTML novo com CSS antigo.
+[[headers]]
+  for = "/*.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/css/*"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/js/*"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "microphone=(), camera=(), geolocation=()"
+    # CSP forte, sem 'unsafe-inline' em script e sem https: genérico:
+    # - script/connect/worker: PDF.js oficial pinado via jsDelivr
+    #   (cdn.jsdelivr.net) e login Google (accounts.google.com);
+    # - connect: BrasilAPI + Open Library (metadados) e os hosts de
+    #   capa conhecidos (covers.openlibrary.org, books.google.com, Amazon,
+    #   archive.org) — capa de host fora da lista não baixa nem exibe
+    #   (fica a do arquivo/placeholder; sem hotlink);
+    # - img: só local/blob/data, capa Open Library e foto da conta
+    #   Google; prévia de candidato é blob baixado e validado.
+    Content-Security-Policy = "default-src 'self'; script-src 'self' https://accounts.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://covers.openlibrary.org https://*.googleusercontent.com; connect-src 'self' https://brasilapi.com.br https://openlibrary.org https://covers.openlibrary.org https://books.google.com https://books.google.com.br https://*.ssl-images-amazon.com https://*.media-amazon.com https://archive.org https://*.archive.org https://cdn.jsdelivr.net https://accounts.google.com; frame-src https://accounts.google.com; media-src 'self' blob:; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+# SPA de página única: qualquer rota cai no index (arquivos reais têm prioridade).
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
