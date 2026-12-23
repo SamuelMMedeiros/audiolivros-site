@@ -452,7 +452,10 @@ html[data-tema="escuro"] .toast{background:#ece9fb; color:#17142b}
      ocupando a largura (alvo grande, sem espremer os selos) */
   .voz-item{flex-wrap:wrap; gap:12px}
   .voz-item .info{flex:1 1 170px}
-  .voz-item .btn{flex:1 1 100%; min-height:48px}
+  .voz-item > .btn{flex:1 1 100%; min-height:48px}
+  .voz-acoes{flex:1 1 100%}
+  .voz-acoes .btn{flex:1 1 150px; min-height:48px}
+  .voz-acoes .btn-extra{flex:1 1 30%; padding-inline:12px}
   /* setinhas visíveis também no celular, com o próximo card cortado
      na borda (peek) indicando que dá para rolar */
   .setas{display:flex}
@@ -552,4 +555,29 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
   .perfil-hero-info{align-items:center; text-align:center}
   .perfil-hero-info .acoes-linha,.perfil-hero-info .etiquetas{justify-content:center}
   .dialogo-editor{padding:18px}
+}
+
+/* ---------- catálogo de vozes com filtro (22/12/2026) ---------- */
+.filtro-vozes{display:flex; flex-direction:column; gap:12px; margin:4px 0 18px}
+.chips-vozes{display:flex; flex-wrap:wrap; gap:8px}
+.chips-vozes .chip{padding:8px 14px}
+.chip-contagem{background:var(--surface-3); color:var(--on-surface-variant);
+  border-radius:999px; padding:1px 9px; font-size:.8rem; font-weight:800}
+.chip[aria-pressed="true"] .chip-contagem{background:var(--primary);
+  color:var(--on-primary)}
+.catalogo-resumo{margin:0}
+.voz-card{align-items:flex-start}
+.voz-item .info .selos-voz{display:flex; flex-wrap:wrap; gap:6px; margin:6px 0}
+.voz-item .info .selo-voz{background:var(--surface-2); color:var(--on-surface-variant);
+  border-radius:999px; padding:3px 11px; font-size:.78rem; font-weight:700}
+.voz-item .info .selo-leve{background:var(--primary-container);
+  color:var(--on-primary-container)}
+.voz-item .info .selo-expressiva{background:var(--secondary-container);
+  color:var(--on-secondary-container)}
+.voz-item .info .selo-uso{background:var(--primary); color:var(--on-primary)}
+.voz-item .info .voz-detalhe{display:block; margin-top:4px}
+.voz-favorito[aria-pressed="true"]{color:var(--secondary)}
+.voz-favorito[aria-pressed="true"] .msr{color:var(--secondary)}
+@media (max-width:640px){
+  .chips-vozes .chip{flex:1 1 auto; justify-content:center}
 }

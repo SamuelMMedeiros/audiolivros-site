@@ -42,6 +42,8 @@
     vozOnlinePermitida: false, // padrão: só voz LOCAL (texto não sai do aparelho)
     tomVoz: 1.0,
     ritmoVoz: 1.0,
+    vozesFavoritas: [],       // ids do catálogo de vozes favoritados
+    filtroVozes: { busca: '', filtros: [] }, // filtro salvo do catálogo
     // Biblioteca (prateleiras)
     mostrarContinuar: true,
     mostrarQuero: true,

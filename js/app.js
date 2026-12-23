@@ -6,7 +6,8 @@
   var A = window.Audiolivros || {};
   var DB = A.DB, Settings = A.Settings, Importer = A.Importer,
       Metadata = A.Metadata, Text = A.Text, Player = A.Player, Voices = A.Voices,
-      Conta = A.Conta, Drive = A.Drive, PiperVoices = A.PiperVoices;
+      Conta = A.Conta, Drive = A.Drive, PiperVoices = A.PiperVoices,
+      CatalogoVozes = window.AudiolivrosCatalogoVozes || null;
 
   /* ---------------- utilidades ---------------- */
   function $(s, r) { return (r || document).querySelector(s); }
@@ -59,6 +60,7 @@
   var limitePrateleira = {};          // paginação leve por prateleira
   var busca = { texto: "", status: "todos", colecao: "todas", formato: "todos" };
   var importacao = null;              // {parsed, candidatos, escolhido}
+  var catalogoPiper = null;  // estado das Piper (baixada/tamanho) p/ o catálogo
   var vozesCache = null;
   var vozesAssinatura = "";   // detecta voz nova/tardia (voiceschanged)
   var vozesTimer = null;
@@ -89,6 +91,13 @@
     if (settings.mostrarRestante == null) settings.mostrarRestante = true;
     if (settings.animacoes == null) settings.animacoes = true;
     if (settings.vozOnlinePermitida == null) settings.vozOnlinePermitida = false;
+    if (!Array.isArray(settings.vozesFavoritas)) settings.vozesFavoritas = [];
+    settings.vozesFavoritas = settings.vozesFavoritas.filter(function (id) {
+      return typeof id === "string" && id;
+    });
+    settings.filtroVozes = CatalogoVozes
+      ? CatalogoVozes.normalizarEstado(settings.filtroVozes)
+      : { busca: "", filtros: [] };
   }
   function salvarSettings() {
     try { if (Settings) Settings.save(settings); } catch (e) { /* localStorage cheio/indisponível */ }
@@ -721,6 +730,7 @@
 
   /* ---------------- navegação ---------------- */
   function navegar(destino, id) {
+    pararAmostras(); // amostra de voz não continua tocando em outra tela
     vista = destino;
     if (id != null) livroAtualId = id;
     $$("[data-nav]").forEach(function (b) {
@@ -1403,8 +1413,8 @@
   function vozNome(v) { return v.nome || v.name || "Voz do navegador"; }
   async function renderVozes(main) {
     main.innerHTML =
-      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>Toque em “Ouvir amostra” para testar ' +
-      "cada voz deste navegador e toque na voz para usar na narração.</p></div>" +
+      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>15 vozes para ouvir e comparar: ' +
+      "use o filtro para achar a sua, ouça a amostra de cada uma e favorite as que mais gostar.</p></div>" +
       '<p class="aviso">' + icone("shield") +
       "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
       "Voz <b>online</b> pode enviar o texto ao fornecedor da voz e só funciona se você permitir abaixo.</p>" +
@@ -1417,13 +1427,23 @@
       linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
       linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (voz do navegador; a neural mantém o tom dela).", 0.5, 1.5, 0.05, "vezes") +
       "</section>" +
-      '<section aria-label="Vozes neurais novas"><h2 style="margin-bottom:12px">Vozes novas (neural, no aparelho)</h2>' +
-      '<p class="sub">Vozes brasileiras abertas (Piper) que rodam neste aparelho: ' +
-      "o texto do livro não sai daqui. Cada voz baixa uma vez só, quando você pedir — " +
-      "a primeira vez são cerca de 93 MB no total (voz + motor), então prefira o Wi-Fi. " +
-      "Ouça a amostra de cada voz antes de baixar e escolha a que preferir. Dá para apagar a voz baixada quando quiser.</p>" +
-      '<div id="lista-vozes-neurais"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
-      '<p class="sub">Créditos: Cadu e Jeff Leve (dataset CC0) e Edresson Direto, ' +
+      '<section aria-label="Catálogo de vozes"><h2 style="margin-bottom:12px">Catálogo de vozes</h2>' +
+      '<p class="sub">As <b>leves offline</b> narram neste aparelho, sem o texto do livro sair daqui: ' +
+      "Cadu, Faber, Jeff Leve e Edresson Direto já baixam e narram agora (a primeira vez são cerca de " +
+      "93 MB no total, voz + motor — prefira o Wi-Fi; dá para apagar o download quando quiser). " +
+      "Dora Clara, Dora Personalizada, Alex Narrador, Contador Grave e a mistura Dora + Alex estão " +
+      "em preparação para baixar no aparelho: por enquanto, ouça a amostra e favorite. " +
+      "As <b>expressivas</b> ainda não narram neste aparelho: por enquanto, ouça a amostra e favorite — " +
+      "a narração em lote, com o áudio do livro preparado de uma vez e mais emoção, é o próximo passo.</p>" +
+      '<div class="filtro-vozes">' +
+      '<div class="busca-campo">' + icone("search") +
+      '<input id="busca-voz" type="search" autocomplete="off" ' +
+      'placeholder="Buscar voz pelo nome…" aria-label="Buscar voz pelo nome" value="' +
+      esc(settings.filtroVozes.busca) + '"></div>' +
+      '<div class="chips-vozes" id="chips-vozes" role="group" aria-label="Filtrar o catálogo de vozes"></div>' +
+      '<p class="card-meta catalogo-resumo" id="catalogo-resumo" aria-live="polite"></p></div>' +
+      '<div id="lista-catalogo-vozes"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
+      '<p class="sub">Créditos e licenças: Cadu e Jeff Leve (dataset CC0) e Edresson Direto, ' +
       'do projeto aberto Piper. Faber: dataset CC0 sobre a base Hi-Fi TTS ' +
       '(gravações da leitora Cori Samuel, NVIDIA), licenciada em ' +
       '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>; ' +
@@ -1432,14 +1452,18 @@
       '<a href="https://github.com/Edresson/TTS-Portuguese-Corpus" target="_blank" rel="noopener">TTS-Portuguese-Corpus</a>, ' +
       'licenciado em ' +
       '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>. ' +
-      "Motor ONNX Runtime (MIT); fonemizador eSpeak NG " +
-      "(GPL-3.0). Nenhuma voz é clone de ninguém.</p></section>" +
+      "Motor ONNX Runtime (MIT); fonemizador eSpeak NG (GPL-3.0). " +
+      "Dora Clara, Alex Narrador, Contador Grave e a mistura Dora + Alex são vozes do projeto aberto " +
+      "Kokoro (Apache-2.0); a Dora Personalizada é uma variação a partir da Dora. " +
+      "Sofia Expressiva, Nicolau Calmo, Marina Noturna e Rafael Cinematográfico são vozes criadas com " +
+      "Qwen3-TTS VoiceDesign (Apache-2.0). Marina Expressiva e Rafael Expressivo são vozes criadas " +
+      "por descrição com VoxCPM2 (Apache-2.0). Todas são vozes sintéticas: nenhuma é clone de ninguém.</p></section>" +
       '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
       '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>" +
       '<section style="margin-top:26px" aria-label="Recursos futuros"><h2 style="margin-bottom:12px">Em breve</h2>' +
       '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("record_voice_over") + "</span>" +
       '<span class="info"><b>Voz criada</b><span>Recurso futuro: uma voz personalizada para narrar seus livros. ' +
-      "Enquanto isso, as vozes acima já narram tudo.</span></span>" +
+      "Enquanto isso, o catálogo acima já tem vozes para todo gosto.</span></span>" +
       '<span class="selo-futuro">Em breve</span></div>' +
       '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("mic") + "</span>" +
       '<span class="info"><b>Minha voz</b><span>Recurso futuro: narrar com a sua própria voz, ' +
@@ -1462,7 +1486,9 @@
         definirSetting(chave, valor);
       });
     });
-    renderVozesNeurais(main);
+    ligarFiltroVozes(main);
+    carregarAmostrasNovas().catch(function () { /* clique tenta de novo e avisa */ });
+    renderCatalogoVozes(main);
     var vozes = await obterVozes();
     if (vista !== "vozes") return;
     var alvo = $("#lista-vozes");
@@ -1541,6 +1567,7 @@
     $$("[data-testar-voz]", alvo).forEach(function (b) {
       b.addEventListener("click", function () {
         var estavaTocando = Player && Player.state && Player.state.tocando;
+        pararAmostras(); // amostra do catálogo não toca junto com esta
         var ok = Voices && Voices.preview
           ? Voices.preview(b.dataset.testarVoz, function (msg) { toast(msg); })
           : false;
@@ -1552,65 +1579,207 @@
   }
 
 
-  var amostraNeuralAudio = null;
-  async function renderVozesNeurais(main) {
-    var alvo = $("#lista-vozes-neurais", main);
-    if (!alvo) return;
-    if (!PiperVoices) {
-      alvo.innerHTML = '<p class="aviso">' + icone("warning") +
-        "As vozes neurais não carregaram neste navegador.</p>";
+  /* -------- catálogo completo de vozes (15) com filtro --------
+     Piper baixa/usa offline como antes; Kokoro é leve em preparação
+     (amostra + favoritar, sem botão falso); expressiva é narração
+     gerada em lote (amostra + favoritar). Filtro puro em
+     js/catalogo-vozes.js; busca e chips combinam e ficam salvos. */
+  var amostraNeuralAudio = null, amostraNeuralBtn = null;
+  function pararAmostras() {
+    amostraPedido++; // cancela amostra sob demanda ainda carregando
+    if (amostraNeuralAudio) { amostraNeuralAudio.pause(); amostraNeuralAudio = null; }
+    if (amostraNeuralBtn && amostraNeuralBtn.isConnected)
+      amostraNeuralBtn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+    amostraNeuralBtn = null;
+    if (amostraPreviaAudio) { amostraPreviaAudio.pause(); amostraPreviaAudio = null; }
+    if (amostraPreviaBtn && amostraPreviaBtn.isConnected)
+      amostraPreviaBtn.innerHTML = amostraPreviaBtn._rotuloOriginal ||
+        (icone("play_arrow") + " Ouvir amostra");
+    amostraPreviaBtn = null;
+  }
+  function estadoFiltroVozes() {
+    return {
+      busca: settings.filtroVozes.busca,
+      filtros: settings.filtroVozes.filtros,
+      favoritas: settings.vozesFavoritas,
+      baixadas: (catalogoPiper || []).filter(function (v) { return v.baixada; })
+        .map(function (v) { return v.id; })
+    };
+  }
+  function salvarFiltroVozes() { salvarSettings(); }
+  function ligarFiltroVozes(main) {
+    var busca = $("#busca-voz", main);
+    if (busca) busca.addEventListener("input", function () {
+      settings.filtroVozes.busca = busca.value;
+      salvarFiltroVozes();
+      atualizarCatalogo(main); // não toca no campo: foco e texto ficam
+    });
+    var chips = $("#chips-vozes", main);
+    if (chips) chips.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-filtro-voz]");
+      if (!b) return;
+      var id = b.dataset.filtroVoz, atuais = settings.filtroVozes.filtros;
+      if (id === "todas") settings.filtroVozes.filtros = [];
+      else if (atuais.indexOf(id) >= 0)
+        settings.filtroVozes.filtros = atuais.filter(function (c) { return c !== id; });
+      else settings.filtroVozes.filtros = atuais.concat(id);
+      salvarFiltroVozes();
+      atualizarCatalogo(main);
+    });
+  }
+  async function renderCatalogoVozes(main) {
+    if (!CatalogoVozes) {
+      var alvo = $("#lista-catalogo-vozes", main);
+      if (alvo) alvo.innerHTML = '<p class="aviso">' + icone("warning") +
+        "O catálogo de vozes não carregou neste navegador.</p>";
       return;
     }
-    var lista = await PiperVoices.refresh().catch(function () { return PiperVoices.list(); });
-    if (vista !== "vozes" || !$("#lista-vozes-neurais", main)) return;
-    alvo = $("#lista-vozes-neurais", main);
-    var atual = String(settings.vozPadrao || "");
-    alvo.innerHTML = lista.map(function (v) {
-      var emUso = atual === v.id;
-      var acoes = "";
-      if (v.baixada) {
-        acoes =
-          '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(v.id) + '">' +
+    if (PiperVoices) {
+      catalogoPiper = await PiperVoices.refresh()
+        .catch(function () { return PiperVoices.list(); });
+    } else catalogoPiper = [];
+    if (vista !== "vozes" || !$("#lista-catalogo-vozes", main)) return;
+    atualizarCatalogo(main);
+  }
+  function seloVoz(texto, cls) {
+    return '<span class="selo-voz ' + (cls || "") + '">' + esc(texto) + "</span>";
+  }
+  function cardVozCatalogo(voz) {
+    var piper = (catalogoPiper || []).filter(function (v) { return v.id === voz.id; })[0];
+    var favorita = settings.vozesFavoritas.indexOf(voz.id) >= 0;
+    var emUso = String(settings.vozPadrao || "") === voz.id;
+    var genero = voz.genero === "feminina" ? "Feminina"
+      : voz.genero === "masculina" ? "Masculina" : "Mista";
+    var selos = seloVoz(genero) +
+      seloVoz(voz.tipo === "leve" ? "Leve offline" : "Expressiva",
+        voz.tipo === "leve" ? "selo-leve" : "selo-expressiva") +
+      (voz.motor === "kokoro" ? seloVoz("Em preparação") : "") +
+      (voz.motor === "qwen" || voz.motor === "vox" ? seloVoz("Narração em lote") : "") +
+      (piper && piper.baixada ? seloVoz("Baixada") : "") +
+      (emUso ? seloVoz("Em uso", "selo-uso") : "");
+    var detalhe, acoes = "";
+    if (voz.motor === "piper" && piper) {
+      detalhe = (piper.baixada
+        ? "Baixada neste aparelho (" + piper.tamanhoMB + " MB), narra sem internet"
+        : "Download de " + piper.primeiraVezMB + " MB, uma vez só") +
+        " · " + piper.licenca;
+      acoes = piper.baixada
+        ? '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(voz.id) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
-          (emUso
-            ? '<span class="selo-futuro">Em uso</span>'
-            : '<button type="button" class="btn btn-primario" data-neural-usar="' + esc(v.id) + '">' +
-              icone("check") + " Usar esta voz</button>") +
-          '<button type="button" class="btn btn-texto" data-neural-apagar="' + esc(v.id) + '">' +
-          icone("delete") + " Apagar download</button>";
-      } else {
-        acoes =
-          '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(v.id) +
-          '" data-amostra-src="' + esc(v.amostra || "") + '">' +
+          (emUso ? "" : '<button type="button" class="btn btn-primario" data-neural-usar="' +
+            esc(voz.id) + '">' + icone("check") + " Usar esta voz</button>") +
+          '<button type="button" class="btn btn-texto" data-neural-apagar="' + esc(voz.id) + '">' +
+          icone("delete") + " Apagar download</button>"
+        : '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
+          '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
-          '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(v.id) + '">' +
-          icone("download") + " Baixar voz (" + v.primeiraVezMB + " MB)</button>";
-      }
-      return '<div class="voz-item" role="radio" aria-checked="' + emUso + '">' +
-        '<span class="voz-icone">' + icone("record_voice_over") + "</span>" +
-        '<span class="info"><b>' + esc(v.nome) + "</b><span>" + esc(v.descricao) +
-        " · " + (v.baixada ? "Baixada neste aparelho (" + v.tamanhoMB + " MB)"
-                            : "Download de " + v.primeiraVezMB + " MB, uma vez só") +
-        " · " + esc(v.licenca) + "</span>" +
-        '<span data-neural-status="' + esc(v.id) + '"></span></span>' +
-        '<span class="voz-acoes">' + acoes + "</span></div>";
+          '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(voz.id) + '">' +
+          icone("download") + " Baixar voz (" + piper.primeiraVezMB + " MB)</button>";
+    } else if (voz.motor === "piper") {
+      detalhe = "Voz leve offline que não carregou neste navegador agora.";
+      acoes = '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
+        '" data-amostra-src="' + esc(voz.amostraChave || "") + '">' +
+        icone("play_arrow") + " Ouvir amostra</button>";
+    } else if (voz.motor === "kokoro") {
+      detalhe = "Voz leve em preparação para baixar neste aparelho. " +
+        "Por enquanto, ouça a amostra e favorite para achar fácil depois.";
+      acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
+        esc(voz.amostra) + '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
+        icone("play_arrow") + " Ouvir amostra</button>";
+    } else {
+      detalhe = "Ainda não narra neste aparelho. Por enquanto, ouça a amostra " +
+        "e favorite — a narração em lote, com o áudio do livro preparado de " +
+        "uma vez e mais emoção, é o próximo passo.";
+      acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
+        esc(voz.amostra) + '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
+        icone("play_arrow") + " Ouvir amostra</button>";
+    }
+    (voz.extras || []).forEach(function (extra) {
+      acoes += '<button type="button" class="btn btn-contorno btn-extra" data-amostra-nova="' +
+        esc(extra.chave) + '" aria-label="Ouvir ' + esc(extra.rotulo) + " de " +
+        esc(voz.nome) + '">' + icone("play_arrow") + " " + esc(extra.rotulo) + "</button>";
+    });
+    acoes += '<button type="button" class="btn btn-texto voz-favorito" data-favoritar-voz="' +
+      esc(voz.id) + '" aria-pressed="' + favorita + '" aria-label="' +
+      (favorita ? "Desfavoritar " : "Favoritar ") + esc(voz.nome) + '">' +
+      icone("star", favorita ? "fill" : "") +
+      (favorita ? " Favorita" : " Favoritar") + "</button>";
+    return '<div class="voz-item voz-card"' +
+      (voz.motor === "piper" ? ' role="radio" aria-checked="' + emUso + '"' : "") + ">" +
+      '<span class="voz-icone">' + icone(voz.tipo === "expressiva" ? "graphic_eq" : "record_voice_over") + "</span>" +
+      '<span class="info"><b>' + esc(voz.nome) + "</b>" +
+      '<span class="selos-voz">' + selos + "</span>" +
+      "<span>" + esc(voz.perfil) + "</span>" +
+      '<span class="voz-detalhe">' + esc(detalhe) + "</span>" +
+      (voz.motor === "piper"
+        ? '<span data-neural-status="' + esc(voz.id) + '"></span>' : "") +
+      "</span>" +
+      '<span class="voz-acoes">' + acoes + "</span></div>";
+  }
+  function atualizarCatalogo(main) {
+    if (!CatalogoVozes) return;
+    var chips = $("#chips-vozes", main), lista = $("#lista-catalogo-vozes", main),
+        resumo = $("#catalogo-resumo", main);
+    if (!lista) return;
+    var estado = estadoFiltroVozes();
+    var contagens = CatalogoVozes.contagens(CatalogoVozes.CATALOGO, estado);
+    var ativos = settings.filtroVozes.filtros;
+    if (chips) chips.innerHTML = CatalogoVozes.FILTROS.map(function (f) {
+      var pressionado = f.id === "todas" ? !ativos.length : ativos.indexOf(f.id) >= 0;
+      return '<button type="button" class="chip" data-filtro-voz="' + f.id +
+        '" aria-pressed="' + pressionado + '">' + esc(f.rotulo) +
+        ' <span class="chip-contagem">' + contagens[f.id] + "</span></button>";
     }).join("");
-    $$("[data-neural-baixar]", alvo).forEach(function (b) {
+    var visiveis = CatalogoVozes.filtrar(CatalogoVozes.CATALOGO, estado);
+    if (resumo) resumo.textContent = visiveis.length === CatalogoVozes.CATALOGO.length
+      ? CatalogoVozes.CATALOGO.length + " vozes no catálogo"
+      : "Mostrando " + visiveis.length + " de " + CatalogoVozes.CATALOGO.length + " vozes";
+    if (!visiveis.length) {
+      lista.innerHTML = '<div class="vazio">' + icone("search") +
+        "<h2>Nenhuma voz com esse filtro</h2>" +
+        "<p>Nenhuma voz bate com a busca e os filtros escolhidos. " +
+        "Tente outro nome ou limpe o filtro para ver todas as vozes.</p>" +
+        '<button type="button" class="btn btn-primario" data-limpar-filtro-vozes>' +
+        "Limpar filtro</button></div>";
+    } else {
+      lista.innerHTML = visiveis.map(cardVozCatalogo).join("");
+    }
+    var limpar = $("[data-limpar-filtro-vozes]", lista);
+    if (limpar) limpar.addEventListener("click", function () {
+      settings.filtroVozes = { busca: "", filtros: [] };
+      salvarFiltroVozes();
+      var campo = $("#busca-voz", main);
+      if (campo) campo.value = "";
+      atualizarCatalogo(main);
+    });
+    $$("[data-favoritar-voz]", lista).forEach(function (b) {
       b.addEventListener("click", function () {
-        confirmarDownloadVoz(main, lista.filter(function (v) {
+        var id = b.dataset.favoritarVoz, favs = settings.vozesFavoritas;
+        var era = favs.indexOf(id) >= 0;
+        settings.vozesFavoritas = era
+          ? favs.filter(function (x) { return x !== id; }) : favs.concat(id);
+        salvarSettings();
+        toast(era ? "Removida das favoritas." : "Voz favoritada.");
+        atualizarCatalogo(main);
+      });
+    });
+    $$("[data-neural-baixar]", lista).forEach(function (b) {
+      b.addEventListener("click", function () {
+        confirmarDownloadVoz(main, (catalogoPiper || []).filter(function (v) {
           return v.id === b.dataset.neuralBaixar;
         })[0]);
       });
     });
-    $$("[data-neural-usar]", alvo).forEach(function (b) {
+    $$("[data-neural-usar]", lista).forEach(function (b) {
       b.addEventListener("click", function () {
         definirSetting("vozPadrao", b.dataset.neuralUsar);
         toast("Voz neural escolhida para a narração.");
         renderVozes(main);
       });
     });
-    $$("[data-neural-apagar]", alvo).forEach(function (b) {
+    $$("[data-neural-apagar]", lista).forEach(function (b) {
       b.addEventListener("click", async function () {
+        pararAmostras();
         await PiperVoices.remove(b.dataset.neuralApagar);
         if (String(settings.vozPadrao) === b.dataset.neuralApagar) {
           definirSetting("vozPadrao", "navegador-padrao");
@@ -1619,40 +1788,96 @@
         renderVozes(main);
       });
     });
-    $$("[data-neural-amostra]", alvo).forEach(function (b) {
+    $$("[data-neural-amostra]", lista).forEach(function (b) {
       b.addEventListener("click", function () { amostraNeural(main, b); });
     });
-    $$("[data-neural-previa]", alvo).forEach(function (b) {
+    $$("[data-neural-previa]", lista).forEach(function (b) {
+      b.addEventListener("click", function () { amostraPrevia(b); });
+    });
+    $$("[data-amostra-nova]", lista).forEach(function (b) {
       b.addEventListener("click", function () { amostraPrevia(b); });
     });
   }
   var amostraPreviaAudio = null, amostraPreviaBtn = null;
-  function amostraPrevia(btn) {
-    if (amostraPreviaAudio && amostraPreviaBtn === btn && btn.isConnected) {
-      amostraPreviaAudio.pause(); amostraPreviaAudio = null; amostraPreviaBtn = null;
-      btn.innerHTML = icone("play_arrow") + " Ouvir amostra"; return;
+  /* Amostras das vozes novas (Kokoro/expressivas): MP3 em base64 em
+     js/amostras-novas.js (~1,9 MB), carregado SOB DEMANDA só ao
+     abrir a tela de Vozes — script same-origin versionado, a CSP
+     (script-src 'self') permite e o cache longo do netlify.toml
+     segura as próximas visitas. Falha de carga não é fingida: o
+     clique avisa e pode tentar de novo. */
+  var amostrasNovasPromise = null;
+  function carregarAmostrasNovas() {
+    if (window.AUDIOLIVROS_AMOSTRAS_NOVAS) return Promise.resolve();
+    if (amostrasNovasPromise) return amostrasNovasPromise;
+    amostrasNovasPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.src = "js/amostras-novas.js?v=14";
+      script.onload = function () {
+        if (window.AUDIOLIVROS_AMOSTRAS_NOVAS) resolve();
+        else { amostrasNovasPromise = null; reject(new Error("amostras vazias")); }
+      };
+      script.onerror = function () {
+        amostrasNovasPromise = null; // próxima tentativa recarrega
+        script.remove();
+        reject(new Error("amostras não carregaram"));
+      };
+      document.head.appendChild(script);
+    });
+    return amostrasNovasPromise;
+  }
+  /* Amostra pronta em base64: vozes novas (arquivo sob demanda) ou
+     Piper antes do download. Tocar de novo pausa (inclusive durante
+     a carga); tocar outra para a anterior e a narração; navegar
+     para outra tela cancela até o pedido ainda carregando. */
+  var amostraPedido = 0;
+  async function amostraPrevia(btn) {
+    if (!btn._rotuloOriginal) btn._rotuloOriginal = btn.innerHTML;
+    if (amostraPreviaBtn === btn && btn.isConnected) {
+      pararAmostras(); return;
     }
-    if (amostraNeuralAudio) { amostraNeuralAudio.pause(); amostraNeuralAudio = null; }
-    if (amostraPreviaAudio) amostraPreviaAudio.pause();
-    if (amostraPreviaBtn) amostraPreviaBtn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+    pararAmostras();
     if (Player && Player.state && Player.state.tocando) Player.pause();
     if (window.speechSynthesis) speechSynthesis.cancel();
-    var b64 = (window.AUDIOLIVROS_AMOSTRAS || {})[btn.dataset.amostraSrc] || "";
-    if (!b64) { toast("A amostra não tocou agora. Tente de novo."); return; }
+    var pedido = ++amostraPedido;
+    amostraPreviaBtn = btn;
+    var chaveNova = btn.dataset.amostraNova || "";
+    var b64 = "";
+    if (chaveNova) {
+      if (!window.AUDIOLIVROS_AMOSTRAS_NOVAS)
+        btn.innerHTML = icone("schedule") + " Carregando amostra…";
+      try { await carregarAmostrasNovas(); }
+      catch (e) {
+        if (pedido !== amostraPedido) return;
+        amostraPreviaBtn = null;
+        if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
+        toast("Não consegui carregar a amostra agora. Tente de novo.");
+        return;
+      }
+      if (pedido !== amostraPedido) return; // outra amostra/navegação venceu
+      b64 = (window.AUDIOLIVROS_AMOSTRAS_NOVAS || {})[chaveNova] || "";
+    } else {
+      b64 = (window.AUDIOLIVROS_AMOSTRAS || {})[btn.dataset.amostraSrc] || "";
+    }
+    if (!b64) {
+      amostraPreviaBtn = null;
+      if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
+      toast("A amostra não tocou agora. Tente de novo.");
+      return;
+    }
     var bytes = Uint8Array.from(atob(b64), function (ch) { return ch.charCodeAt(0); });
-    var urlAmostra = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
-    var audio = new Audio(urlAmostra);
-    amostraPreviaAudio = audio; amostraPreviaBtn = btn;
+    var blobUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+    var audio = new Audio(blobUrl);
+    amostraPreviaAudio = audio;
     btn.innerHTML = icone("pause") + " Pausar amostra";
-    audio.onended = function () {
-      URL.revokeObjectURL(urlAmostra);
+    function encerrar() {
+      URL.revokeObjectURL(blobUrl);
       if (amostraPreviaAudio === audio) { amostraPreviaAudio = null; amostraPreviaBtn = null; }
-      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
-    };
+      if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
+    }
+    audio.onended = encerrar;
     audio.play().catch(function () {
-      amostraPreviaAudio = null; amostraPreviaBtn = null;
-      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
-      toast("A amostra não tocou agora. Confira a internet e tente de novo.");
+      encerrar();
+      toast("A amostra não tocou agora. Tente de novo.");
     });
   }
   function confirmarDownloadVoz(main, v) {
@@ -1671,18 +1896,28 @@
     });
   }
   async function baixarVozNeural(main, v) {
-    var status = $('[data-neural-status="' + v.id + '"]', main);
-    function mostrar(html) { if (status) status.innerHTML = html; }
-    mostrar('<span class="progresso" role="progressbar" aria-valuemin="0" ' +
+    var progressoHtml = '<span class="progresso" role="progressbar" aria-valuemin="0" ' +
       'aria-valuemax="100" aria-label="Baixando voz"><i style="width:0%"></i></span>' +
       '<span class="card-meta" data-neural-progresso-texto>Baixando…</span> ' +
-      '<button type="button" class="btn btn-texto" data-neural-cancelar>Cancelar</button>');
-    var btnCancelar = status && status.querySelector("[data-neural-cancelar]");
-    if (btnCancelar) btnCancelar.addEventListener("click", function () {
-      PiperVoices.cancelDownload(v.id);
-    });
+      '<button type="button" class="btn btn-texto" data-neural-cancelar>Cancelar</button>';
+    // Reconsulta o status a cada passo: filtrar o catálogo durante o
+    // download redesenha o card e o progresso precisa voltar para ele.
+    function statusAtual() { return $('[data-neural-status="' + v.id + '"]', main); }
+    function mostrar(html) { var st = statusAtual(); if (st) st.innerHTML = html; }
+    function mostrarProgresso() {
+      var st = statusAtual();
+      if (!st || st.querySelector(".progresso")) return st;
+      st.innerHTML = progressoHtml;
+      var btnCancelar = st.querySelector("[data-neural-cancelar]");
+      if (btnCancelar) btnCancelar.addEventListener("click", function () {
+        PiperVoices.cancelDownload(v.id);
+      });
+      return st;
+    }
+    mostrarProgresso();
     try {
       await PiperVoices.download(v.id, function (recebido, total) {
+        var status = mostrarProgresso();
         if (!status) return;
         var pct = total ? Math.min(100, Math.round(recebido / total * 100)) : 0;
         var barra = status.querySelector(".progresso");
@@ -1702,13 +1937,8 @@
   }
   async function amostraNeural(main, btn) {
     var id = btn.dataset.neuralAmostra;
-    if (amostraPreviaAudio) { amostraPreviaAudio.pause(); amostraPreviaAudio = null; if (amostraPreviaBtn && amostraPreviaBtn.isConnected) amostraPreviaBtn.innerHTML = icone("play_arrow") + " Ouvir amostra"; amostraPreviaBtn = null; }
-    if (amostraNeuralAudio) {
-      amostraNeuralAudio.pause();
-      amostraNeuralAudio = null;
-      btn.innerHTML = icone("play_arrow") + " Ouvir amostra";
-      return;
-    }
+    if (amostraNeuralAudio && amostraNeuralBtn === btn) { pararAmostras(); return; }
+    pararAmostras();
     if (Player && Player.state && Player.state.tocando) Player.pause();
     if (window.speechSynthesis) speechSynthesis.cancel();
     var textoOriginal = btn.innerHTML;
@@ -1720,10 +1950,11 @@
         Math.min(2, Math.max(0.5, Number(settings.ritmoVoz) || 1)));
       var url = URL.createObjectURL(blob);
       amostraNeuralAudio = new Audio(url);
+      amostraNeuralBtn = btn;
       amostraNeuralAudio.onended = function () {
         URL.revokeObjectURL(url);
-        amostraNeuralAudio = null;
-        btn.innerHTML = textoOriginal;
+        if (amostraNeuralBtn === btn) { amostraNeuralAudio = null; amostraNeuralBtn = null; }
+        if (btn.isConnected) btn.innerHTML = textoOriginal;
       };
       if (Player && Player.state && Player.state.tocando) Player.pause();
       btn.disabled = false;
@@ -1732,7 +1963,7 @@
     } catch (e) {
       if (amostraNeuralAudio) {
         try { amostraNeuralAudio.pause(); } catch (_) {}
-        amostraNeuralAudio = null;
+        amostraNeuralAudio = null; amostraNeuralBtn = null;
       }
       btn.disabled = false;
       btn.innerHTML = textoOriginal;
@@ -2569,7 +2800,8 @@ return html;
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "As vozes neurais (Cadu, Faber, Jeff Leve e Edresson Direto) estão na tela de Vozes (download uma vez, rodam no aparelho). " +
+        "O catálogo na tela de Vozes tem 15 vozes com filtro: Cadu, Faber, Jeff Leve e Edresson Direto já baixam e rodam no aparelho; " +
+        "Dora, Alex e as outras leves estão em preparação para baixar; as expressivas têm narração gerada em lote. " +
         "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",

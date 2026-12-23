@@ -2,8 +2,8 @@
 
 Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
-antes de salvar (sempre), ouvir com a voz do navegador ou com vozes neurais brasileiras no
-aparelho (Cadu, Faber, Jeff Leve e Edresson Direto, Piper), prateleiras, busca com filtros,
+antes de salvar (sempre), ouvir com a voz do navegador ou com o catálogo de 15 vozes com filtro
+(leves offline Piper/Kokoro e expressivas geradas em lote), prateleiras, busca com filtros,
 marcadores com nota, leitura acompanhada com destaque por frase,
 timer de sono, velocidade, ajustes completos, conta própria com
 estatísticas registradas nela, backup opcional no Google Drive
@@ -19,7 +19,9 @@ js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, play
 js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
 js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
 js/player.js        narração (Web Speech + neural), vozes, timer de sono
-js/tts-piper.js     vozes neurais (4): download sob demanda (OPFS)
+js/catalogo-vozes.js catálogo de 15 vozes + filtro puro (busca/chips/favoritas)
+js/tts-piper.js     vozes Piper (4 das 13): download sob demanda (OPFS)
+js/amostras-novas.js amostras Kokoro/expressivas (18 MP3 em base64, sob demanda)
 js/tts-worker.js    motor Piper/ONNX em Web Worker (texto não sai do aparelho)
 js/config-conta.js  configuração pública de conta/Drive (sem segredos)
 js/conta.js         conta (e-mail/senha + Google) e estatísticas na conta
@@ -46,15 +48,31 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
 
 ## Conta, vozes neurais e backup no Drive
 
-- **Vozes neurais (Cadu, Faber, Jeff Leve e Edresson Direto)**: vozes brasileiras abertas do Piper,
-  baixadas só quando a pessoa pede (primeira vez ≈ 93 MB: voz 63 MB +
-  motor 30 MB; Wi-Fi recomendado), guardadas no aparelho (OPFS) e
-  apagáveis. A narração roda num Web Worker; o texto não sai do
-  aparelho. Licenças: Cadu e Jeff CC0; Faber CC0 sobre base Hi-Fi TTS
+- **Catálogo de vozes (13, com filtro)**: busca por nome + chips
+  combináveis (Todas/Femininas/Masculinas/Leves offline/Expressivas/
+  Baixadas/Favoritas, com contagem), filtro e favoritas salvos.
+  Piper (Cadu, Faber, Jeff Leve e Edresson Direto) já baixa e narra
+  no aparelho: download só quando a pessoa pede (primeira vez
+  ≈ 93 MB: voz 63 MB + motor 30 MB; Wi-Fi recomendado), guardado no
+  aparelho (OPFS) e apagável; a narração roda num Web Worker e o
+  texto não sai do aparelho. Kokoro (Dora Clara, Alex Narrador,
+  Contador Grave, mistura Dora + Alex e Dora Personalizada) é leve
+  em preparação para baixar no aparelho — por enquanto amostra +
+  favoritar, sem botão de baixar falso. Expressivas (Sofia, Nicolau,
+  Marina Noturna, Rafael Cinematográfico, Marina Expressiva e
+  Rafael Expressivo) são narração gerada em lote — amostra + favoritar.
+  Amostras reais em `js/amostras-novas.js` (18 MP3 em base64,
+  carregado sob demanda só ao abrir a tela de Vozes; Dora com
+  estilos calma/animada/suspense e diálogo com Alex; Sofia com
+  diálogo com Nicolau; nenhuma expressiva finge estilos distintos).
+  Licenças: Cadu e Jeff CC0; Faber CC0 sobre base Hi-Fi TTS
   (leitora Cori Samuel, NVIDIA) CC BY 4.0; Edresson a partir do
   TTS-Portuguese-Corpus CC BY 4.0 (modelos treinados/adaptados
   dessas bases; créditos completos na tela de Vozes);
-  ONNX Runtime MIT; fonemizador/eSpeak NG GPL-3.0-or-later.
+  ONNX Runtime MIT; fonemizador/eSpeak NG GPL-3.0-or-later;
+  Kokoro Apache-2.0; Qwen3-TTS VoiceDesign Apache-2.0;
+  VoxCPM2 Apache-2.0.
+  Todas sintéticas, nenhum clone.
 - **Conta própria**: criar conta e entrar com e-mail/senha, Continuar
   com Google, sair e recuperar senha. Backend Supabase (Auth +
   Postgres com RLS, tabelas `audiolivros_*` em `supabase/schema.sql`);
@@ -119,8 +137,10 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
   tipo da voz que seria realmente escolhida (sem voz utilizável, ela
   aparece como indisponível, nunca como Local). Sem voz pt-BR local e sem essa
   permissão, o site avisa e orienta instalar uma voz do aparelho.
-  As vozes neurais rodam no aparelho (download sob demanda,
-  texto não sai daqui). Clonagem da própria voz continua futura, só
+  As vozes Piper rodam no aparelho (download sob demanda,
+  texto não sai daqui); Kokoro em preparação e expressivas em lote
+  ainda não narram na hora — a tela diz isso sem botão falso.
+  Clonagem da própria voz continua futura, só
   com consentimento explícito.
 - **Serviços de terceiros** (veem IP e navegador de quem acessa, como em
   qualquer site): fontes e ícones do Google Fonts (Roboto Flex, Fraunces
