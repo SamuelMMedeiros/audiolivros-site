@@ -581,3 +581,12 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
 @media (max-width:640px){
   .chips-vozes .chip{flex:1 1 auto; justify-content:center}
 }
+/* voz selecionada/ativa: destaque + toggle (pedido 23/12/2026) */
+.voz-item.voz-ativa{border:2px solid var(--primary); background:var(--primary-container)}
+.voz-item .selo-ativa{background:var(--primary); color:var(--on-primary)}
+.voz-ativa-linha{display:inline-flex; align-items:center; gap:10px; font-weight:700}
+.voz-ativa-linha .interruptor{width:58px; height:38px}
+.voz-ativa-linha .interruptor::after{width:24px; height:24px}
+.voz-ativa-linha .interruptor[aria-checked="true"]::after{left:calc(100% - 32px); width:26px; height:26px}
+.voz-ativa-off{opacity:.55}
+.voz-ativa-linha .interruptor:disabled{cursor:not-allowed}

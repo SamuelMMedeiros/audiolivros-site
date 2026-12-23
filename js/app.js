@@ -1535,11 +1535,16 @@
       var detalhe = [rotuloLocal, idiomaVoz(v), v.genero || "",
         v.padrao && vozId(v) !== "navegador-padrao" ? "Padrão do aparelho" : "",
         v.motivo || ""].filter(Boolean).join(" · ");
-      return '<div class="voz-item" role="radio" tabindex="0" aria-checked="' + (atual === String(id)) +
+      var ativa = atual === String(id) && v.disponivel !== false;
+      return '<div class="voz-item' + (ativa ? " voz-ativa" : "") + '" role="radio" tabindex="0" aria-checked="' + (atual === String(id)) +
         '" data-voz="' + esc(id) + '"><span class="voz-icone">' + icone("graphic_eq") + "</span>" +
         '<span class="info"><b>' + esc(vozNome(v)) + "</b><span>" + esc(detalhe || "Voz do navegador") + "</span></span>" +
         '<span class="selo-futuro">' + rotuloLocal + "</span>" +
-        (atual === String(id) && v.disponivel !== false ? '<span class="selo-futuro">Em uso</span>' : "") +
+        (ativa ? '<span class="selo-futuro selo-ativa">Ativa</span>' : "") +
+        '<span class="voz-ativa-linha"><span>' + (ativa ? "Voz ativa" : "Usar esta voz") + "</span>" +
+        '<button type="button" class="interruptor" role="switch" aria-checked="' + ativa +
+        '" aria-label="Usar a voz ' + esc(vozNome(v)) + ' na narração" data-ativar-voz="' + esc(id) + '"' +
+        (v.disponivel === false ? " disabled" : "") + "></button></span>" +
         '<button type="button" class="btn btn-tonal" data-testar-voz="' + esc(id) + '" aria-label="Ouvir amostra de ' +
         esc(vozNome(v)) + '">' + icone("play_arrow") + " Ouvir amostra</button></div>";
     }).join("");
@@ -1552,8 +1557,14 @@
             : "Essa voz não está utilizável neste aparelho.");
           return;
         }
-        definirSetting("vozPadrao", item.dataset.voz);
-        toast("Voz escolhida para a narração.");
+        if (String(settings.vozPadrao || "") === item.dataset.voz &&
+            item.dataset.voz !== "navegador-padrao") {
+          definirSetting("vozPadrao", "navegador-padrao");
+          toast("Voz desativada. A narração volta para a voz do aparelho.");
+        } else {
+          definirSetting("vozPadrao", item.dataset.voz);
+          toast("Voz ativa para a narração.");
+        }
         renderVozes(main);
       }
       item.addEventListener("click", function (e) {
@@ -1656,7 +1667,7 @@
       (voz.motor === "kokoro" ? seloVoz("Em preparação") : "") +
       (voz.motor === "qwen" || voz.motor === "vox" ? seloVoz("Narração em lote") : "") +
       (piper && piper.baixada ? seloVoz("Baixada") : "") +
-      (emUso ? seloVoz("Em uso", "selo-uso") : "");
+      (emUso ? seloVoz("Ativa", "selo-uso") : "");
     var detalhe, acoes = "";
     if (voz.motor === "piper" && piper) {
       detalhe = (piper.baixada
@@ -1666,15 +1677,20 @@
       acoes = piper.baixada
         ? '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(voz.id) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
-          (emUso ? "" : '<button type="button" class="btn btn-primario" data-neural-usar="' +
-            esc(voz.id) + '">' + icone("check") + " Usar esta voz</button>") +
+          '<span class="voz-ativa-linha"><span>' + (emUso ? "Voz ativa" : "Usar esta voz") + "</span>" +
+          '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
+          '" aria-label="Usar a voz ' + esc(voz.nome) + ' na narração" data-neural-usar="' +
+          esc(voz.id) + '"></button></span>' +
           '<button type="button" class="btn btn-texto" data-neural-apagar="' + esc(voz.id) + '">' +
           icone("delete") + " Apagar download</button>"
         : '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
           '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
           '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(voz.id) + '">' +
-          icone("download") + " Baixar voz (" + piper.primeiraVezMB + " MB)</button>";
+          icone("download") + " Baixar voz (" + piper.primeiraVezMB + " MB)</button>" +
+          '<span class="voz-ativa-linha voz-ativa-off"><span>Baixe para ativar</span>' +
+          '<button type="button" class="interruptor" role="switch" aria-checked="false" disabled ' +
+          'aria-label="Baixe a voz ' + esc(voz.nome) + ' para poder ativar"></button></span>';
     } else if (voz.motor === "piper") {
       detalhe = "Voz leve offline que não carregou neste navegador agora.";
       acoes = '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
@@ -1704,7 +1720,7 @@
       (favorita ? "Desfavoritar " : "Favoritar ") + esc(voz.nome) + '">' +
       icone("star", favorita ? "fill" : "") +
       (favorita ? " Favorita" : " Favoritar") + "</button>";
-    return '<div class="voz-item voz-card"' +
+    return '<div class="voz-item voz-card' + (emUso ? " voz-ativa" : "") + '"' +
       (voz.motor === "piper" ? ' role="radio" aria-checked="' + emUso + '"' : "") + ">" +
       '<span class="voz-icone">' + icone(voz.tipo === "expressiva" ? "graphic_eq" : "record_voice_over") + "</span>" +
       '<span class="info"><b>' + esc(voz.nome) + "</b>" +
@@ -1772,8 +1788,13 @@
     });
     $$("[data-neural-usar]", lista).forEach(function (b) {
       b.addEventListener("click", function () {
-        definirSetting("vozPadrao", b.dataset.neuralUsar);
-        toast("Voz neural escolhida para a narração.");
+        if (String(settings.vozPadrao || "") === b.dataset.neuralUsar) {
+          definirSetting("vozPadrao", "navegador-padrao");
+          toast("Voz desativada. A narração volta para a voz do aparelho.");
+        } else {
+          definirSetting("vozPadrao", b.dataset.neuralUsar);
+          toast("Voz ativa para a narração.");
+        }
         renderVozes(main);
       });
     });
