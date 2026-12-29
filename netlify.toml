@@ -20,10 +20,22 @@
   [headers.values]
     Cache-Control = "public, max-age=0, must-revalidate"
 
+# Exceção: amostras das vozes novas (~1,9 MB em base64), carregadas
+# sob demanda com endereço versionado (?v=13) — cache longo e
+# immutable; ao trocar as amostras, suba o ?v= no js/app.js.
+# Esta regra vem DEPOIS da geral /js/* de propósito: no mesmo
+# header, a regra posterior que casa vence, e ela só casa este
+# arquivo — os outros JS continuam sem cache longo.
+[[headers]]
+  for = "/js/amostras-novas.js"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
 [[headers]]
   for = "/*"
   [headers.values]
     X-Content-Type-Options = "nosniff"
+    X-Robots-Tag = "noindex, nofollow"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "microphone=(), camera=(), geolocation=()"
     # CSP forte, sem 'unsafe-inline' em script e sem https: genérico:

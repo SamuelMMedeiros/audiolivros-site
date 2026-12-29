@@ -1,0 +1,3 @@
+# Audiolivros: uso pessoal e privado — nao indexar.
+User-agent: *
+Disallow: /
