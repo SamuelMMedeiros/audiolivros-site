@@ -134,10 +134,13 @@ function phonemizeUma(text, espeakVoice) {
    recusar (CSP/isolamento), tenta de novo com 1 thread em vez de
    derrubar a voz — lento é melhor que mudo. */
 function criarSessao(modelBuffer) {
-  var opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'basic' };
+  var opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   return ort.InferenceSession.create(modelBuffer, opts).catch(function (e) {
-    if (ort.env.wasm.numThreads <= 1) throw e;
-    ort.env.wasm.numThreads = 1;
+    if (ort.env.wasm.numThreads > 1) {
+      ort.env.wasm.numThreads = 1;
+      return ort.InferenceSession.create(modelBuffer, opts);
+    }
+    opts.graphOptimizationLevel = 'basic';
     return ort.InferenceSession.create(modelBuffer, opts);
   });
 }

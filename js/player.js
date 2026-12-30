@@ -403,6 +403,7 @@
   }
   var unsavedSeconds = 0;
   var preGeracaoCancelada = false;
+  var aquecimentoSeq = 0; // só o aquecimento mais novo pré-gera
   /* ---- Tiers por capacidade do aparelho ----
      Nenhum aparelho fica de fora: fraco narra com a voz leve
      (Piper) e pedaços maiores/pré-geração funda; forte usa
@@ -425,9 +426,9 @@
     if (rtf > 70 && nivel === 'forte') nivel = 'medio';
     if (rtf > 110) nivel = 'fraco';
     var params = {
-      forte: { primeiro: 80, resto: 240, prefetch: 2 },
-      medio: { primeiro: 70, resto: 200, prefetch: 2 },
-      fraco: { primeiro: 60, resto: 320, prefetch: 3 }
+      forte: { primeiro: 48, resto: 240, prefetch: 2 },
+      medio: { primeiro: 44, resto: 200, prefetch: 2 },
+      fraco: { primeiro: 40, resto: 320, prefetch: 3 }
     }[nivel];
     tierCache = { nivel: nivel, cores: cores, memoriaGB: mem,
       primeiro: params.primeiro, resto: params.resto, prefetch: params.prefetch };
@@ -879,6 +880,7 @@
     state.erro = state.erro || '';
     state.gerando = true;
     state.gerandoDesde = Date.now();
+    var inicioPlay = Date.now(); // play -> primeiro som (medido)
     startGerandoTicker();
     emit();
     updateMediaSession();
@@ -957,6 +959,14 @@
             if (gen !== generation) return;
             clearNeuralWatchdog();
             warmNeuralMotors[motorKey(vozDaFrase)] = true;
+            if (indice === 0) {
+              state.primeiroSomMs = Date.now() - inicioPlay;
+              try {
+                localStorage.setItem('audiolivros_primeiro_som',
+                  JSON.stringify({ ms: state.primeiroSomMs, voz: vozDaFrase,
+                    em: Date.now() }));
+              } catch (e) {}
+            }
             if (!speakingSince) speakingSince = Date.now();
             if (state.erro) { state.erro = ''; emit(); }
           };
@@ -1233,6 +1243,7 @@
     play: function (bookToPlay, capitulo, frase) {
       if (!bookToPlay) return Promise.resolve(false);
       unlockNeuralAudio();
+      aquecimentoSeq++; // fundo cede a fila para quem tocou em ouvir
       failedNeuralVoices = {};
       failedNeuralMotors = {};
       autoplayBlocked = false;
@@ -1253,6 +1264,11 @@
           });
       return load.then(function () {
         if (token !== playToken) return false; // play mais novo assumiu
+        /* Voz neural baixada não espera a lista do navegador:
+           Voices.ready() segurava o play até 2s à toa quando o
+           aparelho não tinha voz pt do sistema. */
+        prepararFallbackDownload();
+        if (neuralVoiceId() || vozesCatalogoBaixadas().length) return null;
         return Voices.ready();
       }).then(function () {
         if (token !== playToken) return false;
@@ -1445,6 +1461,79 @@
        Depois, ouvir é só tocar arquivo — zero síntese em tempo
        real, zero engasgo, funciona em modo avião com a voz
        baixada. Progresso por caractere; cancelável. */
+    /* Aquecimento + pré-geração em fundo: ao abrir o app, abrir o
+       livro ou importar, o motor da voz baixada carrega já (ler
+       92 MB do OPFS + criar sessão é a parte lenta) e os primeiros
+       pedaços da posição atual são sintetizados para o cache de
+       áudio. Quando a pessoa toca em ouvir, é só reproduzir
+       arquivo — sem "Preparando a voz…" longo. Para na hora se a
+       narração começar (a fila serial é de quem está ouvindo). */
+    aquecer: function (livro) {
+      if (state.tocando) return Promise.resolve(false);
+      var vozId = vozEscolhidaId();
+      if (!vozCatalogoBaixada(vozId)) {
+        var baixadas = vozesCatalogoBaixadas();
+        if (!baixadas.length) return Promise.resolve(false);
+        vozId = baixadas[0];
+      }
+      var seq = ++aquecimentoSeq;
+      var motor = A.KokoroVoices && A.KokoroVoices.isKokoro(vozId)
+        ? A.KokoroVoices : A.PiperVoices;
+      if (!motor || !motor.ensureVoice) return Promise.resolve(false);
+      return motor.ensureVoice(vozId).then(function () {
+        warmNeuralMotors[motorKey(vozId)] = true;
+        if (!livro || !A.DB || seq !== aquecimentoSeq || state.tocando) {
+          return true;
+        }
+        return A.DB.getChapters(livro.id).then(function (lista) {
+          if (seq !== aquecimentoSeq || state.tocando || !lista || !lista.length) {
+            return true;
+          }
+          var livroAnterior = book;
+          book = livro;
+          state.velocidade = clamp(Number(livro.velocidade) ||
+            Number(settings().velocidadePadrao) || 1, 0.5, 3);
+          var normalize = A.Text ? A.Text.normalizeForSpeech
+            : function (t) { return t; };
+          var cap = clamp(livro.capituloAtual || 0, 0, lista.length - 1);
+          var fra = Math.max(0, livro.fraseAtual || 0);
+          var tarefas = [];
+          var chars = 0;
+          while (cap < lista.length && tarefas.length < 10 && chars < 1800) {
+            var frases = lista[cap].frases || [];
+            while (fra < frases.length && tarefas.length < 10 && chars < 1800) {
+              var texto = normalize(frases[fra]);
+              if (texto && /[A-Za-zÀ-ÿ0-9]/.test(texto)) {
+                var pedacos = splitNeuralText(texto);
+                for (var i = 0; i < pedacos.length &&
+                     tarefas.length < 10 && chars < 1800; i++) {
+                  tarefas.push({ cap: cap, fra: fra, pedaco: i,
+                    texto: pedacos[i] });
+                  chars += pedacos[i].length;
+                }
+              }
+              fra++;
+            }
+            cap++; fra = 0;
+          }
+          var indice = 0;
+          function passo() {
+            if (seq !== aquecimentoSeq || state.tocando ||
+                indice >= tarefas.length) {
+              if (!state.tocando && book === livro) book = livroAnterior;
+              return true;
+            }
+            var t = tarefas[indice++];
+            return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, vozId)
+              .then(passo, function () {
+                if (!state.tocando && book === livro) book = livroAnterior;
+                return true; // fundo nunca quebra a tela
+              });
+          }
+          return passo();
+        });
+      }).catch(function () { return false; });
+    },
     cancelarPreGeracao: function () { preGeracaoCancelada = true; },
     preGerar: function (livro, escopo, onProgress) {
       preGeracaoCancelada = false;

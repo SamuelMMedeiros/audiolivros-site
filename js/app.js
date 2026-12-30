@@ -484,6 +484,20 @@
     return livros;
   }
   function livroPorId(id) { return livros.filter(function (l) { return String(l.id) === String(id); })[0]; }
+  /* Voz baixada tem que só reproduzir: ao abrir o app/livro ou
+     importar, aquece o motor e pré-gera os primeiros pedaços da
+     posição atual em fundo (tempo ocioso, sem travar a tela).
+     Quando a pessoa toca em ouvir, o áudio já está pronto. */
+  function aquecerVozEmFundo(livro) {
+    if (!Player || !Player.aquecer) return;
+    var alvo = livro || livros.slice().sort(function (a, b) {
+      return (b.ultimoPlay || b.adicionadoEm || 0) -
+        (a.ultimoPlay || a.adicionadoEm || 0);
+    })[0] || null;
+    var rodar = function () { Player.aquecer(alvo).catch(function () {}); };
+    if (window.requestIdleCallback) requestIdleCallback(rodar, { timeout: 1500 });
+    else setTimeout(rodar, 250);
+  }
 
   /* ---------------- conta: e-mail/senha e Google ---------------- */
   var loginModo = "entrar"; // entrar | criar
@@ -496,6 +510,7 @@
     $("#app").hidden = false;
     atualizarAvatar();
     navegar("biblioteca");
+    aquecerVozEmFundo();
   }
   function entrarComPerfil(perfil) {
     var anterior = conta();
@@ -922,6 +937,7 @@
     try { originalMeta = DB && DB.getOriginalMeta ? await DB.getOriginalMeta(l.id) : null; } catch (e) {}
     capitulosDetalhe = capitulos;
     if (vista !== "detalhe" || String(livroAtualId) !== String(l.id)) return;
+    aquecerVozEmFundo(l); // abrir o livro já prepara a voz p/ o play
     var pos = posicaoLivro(l), prog = progressoLivro(l), status = statusLivro(l);
     var totalFrases = capitulos.reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
     var etiquetas = [];
@@ -1441,6 +1457,7 @@
       limparImportacao();
       await recarregarLivros();
       toast("“" + livro.titulo + "” entrou na biblioteca.");
+      aquecerVozEmFundo(livro); // importou: já pré-gera o começo
       navegar("detalhe", livro.id);
     } catch (e) {
       btn.disabled = false; btn.innerHTML = icone("check") + " Confirmar e salvar";
@@ -3394,7 +3411,7 @@ return html;
     var fra = frase != null ? frase : (settings.retomarAoAbrir === false ? 0 : pos.frase);
     if (statusLivro(livro) !== "concluido") livro.status = "OUVINDO";
     livro.ultimoPlay = Date.now();
-    try { await DB.putBook(livro); } catch (e) { /* segue tocando */ }
+    DB.putBook(livro).catch(function () {}); // play não espera o banco
     capitulosPlayer = null;
     var tocando = Player.play(livro, cap, fra);
     // sonoPadrao = 0 desliga um timer anterior ao começar a ouvir.
@@ -4381,6 +4398,7 @@ return html;
     ligarEventos();
     ligarLogin();
     if (PiperVoices) PiperVoices.refresh().catch(function () {});
+    if (KokoroVoices && KokoroVoices.refresh) KokoroVoices.refresh().catch(function () {});
     if (Conta) {
       Conta.onChange(function (estado) {
         if (estado.evento === "recuperacao") { dialogoNovaSenha(); return; }
@@ -4397,6 +4415,12 @@ return html;
       });
     }
     document.body.classList.add("sem-mini");
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && !$("#app").hidden &&
+          !(Player && Player.state && Player.state.tocando)) {
+        aquecerVozEmFundo();
+      }
+    });
     if (DB && DB.open) { try { await DB.open(); } catch (e) { /* allBooks avisa */ } }
     await recarregarLivros();
     if (Player && Player.init) Player.init({
@@ -4445,6 +4469,7 @@ return html;
       carregarFotoLocal();
       navegar("biblioteca");
       renderMiniPlayer();
+      aquecerVozEmFundo();
     } else {
       if (c0.logado && !c0.teste) {
         settings.conta = Object.assign({}, c0, contaLimpa());
