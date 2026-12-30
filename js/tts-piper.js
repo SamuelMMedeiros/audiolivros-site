@@ -79,6 +79,8 @@
   var workerSeq = 0;
   var pendentes = {};
   var vozCarregada = '';
+  var geracaoMotor = 0;
+  var geracaoFila = 0; // reset cancela fila antiga (prefetch/troca de voz)
   var baixando = {}; // chave -> AbortController
 
   function registro() {
@@ -325,6 +327,20 @@
     });
   }
 
+  /* Destrava o motor: encerra o worker, rejeita pendentes e cancela
+     sínteses ainda na fila (prefetch da voz/frase antiga). */
+  function reset(motivo) {
+    geracaoMotor++;
+    vozCarregada = '';
+    Object.keys(pendentes).forEach(function (k) {
+      clearTimeout(pendentes[k].timer);
+      pendentes[k].reject(new Error(motivo || 'O motor da voz neural foi reiniciado.'));
+      delete pendentes[k];
+    });
+    if (worker) { try { worker.terminate(); } catch (e) {} }
+    worker = null;
+  }
+
   function ensureVoice(id) {
     var v = byId(id);
     if (!v) return Promise.reject(new Error('Voz neural desconhecida.'));
@@ -339,7 +355,7 @@
       var config = JSON.parse(parts[1]);
       return chamarWorker(
         { type: 'init', model: parts[0], config: config },
-        [parts[0]], 180000);
+        [parts[0]], 120000);
     }).then(function () {
       vozCarregada = id;
       return v;
@@ -378,7 +394,10 @@
   function synthesize(id, text, speed) {
     // Serializa troca de voz + síntese: amostra e narração nunca
     // falam com a voz errada por corrida.
+    var geracao = geracaoMotor;
+    var fila = geracaoFila;
     var resultado = filaSintese.then(function () {
+      if (geracao !== geracaoMotor || fila !== geracaoFila) throw new Error('Síntese cancelada.');
       return synthesizeInterno(id, text, speed);
     });
     filaSintese = resultado.catch(function () {});
@@ -388,7 +407,7 @@
     return ensureVoice(id).then(function () {
       return chamarWorker(
         { type: 'speak', text: String(text || ''), speed: speed || 1 },
-        [], 120000);
+        [], 90000);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);
       if (!pcm.length) throw new Error('A voz neural não gerou som nesta frase.');
@@ -405,6 +424,8 @@
     cancelDownload: cancelDownload,
     remove: remove,
     synthesize: synthesize,
-    ensureVoice: ensureVoice
+    ensureVoice: ensureVoice,
+    reset: reset,
+    cancelQueued: function () { geracaoFila++; }
   };
 })();

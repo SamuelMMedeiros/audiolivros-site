@@ -44,6 +44,8 @@
   var workerSeq = 0;
   var pendentes = {};
   var carregado = false;
+  var geracaoMotor = 0;
+  var geracaoFila = 0; // reset cancela fila antiga (prefetch/troca de voz)
   var baixando = null; // AbortController do download compartilhado
 
   function registro() {
@@ -316,6 +318,22 @@
     });
   }
 
+  /* Destrava o motor: encerra o worker, rejeita pendentes e cancela
+     sínteses ainda na fila (prefetch da voz/frase antiga). O próximo
+     uso cria worker novo. Usado pelo watchdog do player e na troca
+     de voz — sem isso, uma síntese lenta segurava todas as outras. */
+  function reset(motivo) {
+    geracaoMotor++;
+    carregado = false;
+    Object.keys(pendentes).forEach(function (k) {
+      clearTimeout(pendentes[k].timer);
+      pendentes[k].reject(new Error(motivo || 'O motor da voz foi reiniciado.'));
+      delete pendentes[k];
+    });
+    if (worker) { try { worker.terminate(); } catch (e) {} }
+    worker = null;
+  }
+
   function ensureVoice(forceWasm) {
     if (!isDownloaded()) {
       return Promise.reject(new Error(
@@ -337,7 +355,7 @@
       });
       return chamarWorker(
         { type: 'init', model: parts[0], bins: bins, forceWasm: !!forceWasm },
-        transfer, 240000);
+        transfer, 150000);
     }).then(function () {
       carregado = true;
       return true;
@@ -373,7 +391,10 @@
 
   var filaSintese = Promise.resolve();
   function synthesize(id, text, speed) {
+    var geracao = geracaoMotor;
+    var fila = geracaoFila;
     var resultado = filaSintese.then(function () {
+      if (geracao !== geracaoMotor || fila !== geracaoFila) throw new Error('Síntese cancelada.');
       return synthesizeInterno(id, text, speed);
     });
     filaSintese = resultado.catch(function () {});
@@ -386,7 +407,7 @@
       return chamarWorker(
         { type: 'speak', text: String(text || ''), receita: v.receita,
           speed: speed || 1 },
-        [], 180000);
+        [], 90000);
     }
     return ensureVoice().then(falar).catch(function (e) {
       /* WebGPU criou a sessão mas falhou ao rodar (acontece em
@@ -415,6 +436,8 @@
     remove: remove,
     synthesize: synthesize,
     ensureVoice: ensureVoice,
+    reset: reset,
+    cancelQueued: function () { geracaoFila++; },
     totalMB: TOTAL_MB,
     primeiraVezMB: TOTAL_MB + MOTOR_MB
   };

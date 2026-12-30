@@ -628,3 +628,6 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
   .dialogo-vozes{width:calc(100vw - 16px); max-height:calc(100dvh - 16px); padding:14px}
   .vozes-player-cabeca{top:-14px; margin:-14px -14px 14px; padding:14px 14px 12px}
 }
+
+.player-status{min-height:1.4em;margin:10px auto 0;text-align:center;font-size:.95rem;opacity:.92;max-width:34rem}
+.player-status:empty{visibility:hidden}

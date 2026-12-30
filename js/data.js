@@ -106,6 +106,13 @@
         // navegador passa para a Dora Clara, a nova voz padrão.
         // Quem escolheu uma voz específica mantém a escolha, e
         // trocar depois não é desfeito (a marca fica salva).
+        // Expressivas (Qwen/Vox) ainda não têm motor de narração
+        // neste aparelho: nunca podem ficar como voz selecionada,
+        // senão o player promete uma voz e fala com outra.
+        if (/^(qwen|vox|voicestudio-)/.test(String(merged.vozPadrao || ''))) {
+          merged.vozPadrao = 'kokoro:dora';
+          Settings.save(merged);
+        }
         if (!merged.doraPadraoV2Aplicada) {
           // Samuel pediu a Dora como padrão e ela não veio para quem
           // já tinha outra voz ativa (ex.: Faber baixada). Esta
