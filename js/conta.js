@@ -58,7 +58,7 @@
             persistSession: true,
             autoRefreshToken: true,
             detectSessionInUrl: true,
-            storageKey: 'audiolivros-auth'
+            storageKey: 'audiolivros-auth-universal'
           }
         });
         client.auth.onAuthStateChange(function (evento, session) {

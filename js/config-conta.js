@@ -16,10 +16,14 @@
 window.AUDIOLIVROS_CONFIG = {
   conta: {
     ativo: true,
-    // Projeto Supabase reaproveitado (plano gratuito: 2 projetos
-    // ativos, já usados). Tabelas prefixadas audiolivros_*.
-    supabaseUrl: 'https://qylarruacgxljiwbdoxo.supabase.co',
-    supabasePublishableKey: 'sb_publishable_1lPlv2K0qBL2ryhGq9my9g__B26xTSi'
+    // Banco universal Supabase (projeto ativo compartilhado pelos
+    // projetos do dono; Tech Smart segue isolada). Tabelas
+    // prefixadas audiolivros_* com RLS dono-só — ver schema.sql.
+    // Trocado em 30/12/2026: o projeto antigo (CineRadar) está
+    // pausado e derrubava o login. Conta nasce nova aqui; livros,
+    // vozes e progresso locais não são afetados.
+    supabaseUrl: 'https://kkuvvekrkkmmidrapdsc.supabase.co',
+    supabasePublishableKey: 'sb_publishable_vahbZoIFMgGFxdaX2R4kHA_ivhjIdLs'
   },
   google: {
     // Credencial Web do projeto Google Cloud "Audiolivros".
