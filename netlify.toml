@@ -44,6 +44,11 @@
 [[headers]]
   for = "/*"
   [headers.values]
+    # Document-Isolation-Policy (Chrome 137+): libera SharedArrayBuffer
+    # e WASM multithread das vozes neurais sem COOP/COEP, preservando
+    # popup de login do Google e iframes. Sem isso o Kokoro/Piper roda
+    # em 1 thread no celular e a frase demora dezenas de segundos.
+    Document-Isolation-Policy = "isolate-and-credentialless"
     X-Content-Type-Options = "nosniff"
     X-Robots-Tag = "noindex, nofollow"
     Referrer-Policy = "strict-origin-when-cross-origin"

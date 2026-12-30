@@ -7,8 +7,9 @@
  * (jsDelivr) na primeira vez que uma voz neural é usada.
  *
  * Peças (versões pinadas, conferidas em 22/12/2026):
- *   - onnxruntime-web 1.22.0 (MIT), build wasm, 1 thread — sem
- *     COOP/COEP, para não quebrar o popup de login do Google;
+ *   - onnxruntime-web 1.22.0 (MIT), build wasm multithread quando
+ *     a página está isolada (Document-Isolation-Policy no Netlify,
+ *     sem quebrar o popup de login do Google);
  *   - @diffusionstudio/piper-wasm 1.0.0: fonemizador piper_phonemize
  *     com eSpeak NG (GPL-3.0-or-later; créditos na tela de Vozes).
  *
@@ -50,7 +51,8 @@ function ensureRuntime() {
     importScripts(ORT_BASE + 'ort.min.js');
     ort = self.ort;
     if (!ort) throw new Error('motor de voz não carregou');
-    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.numThreads = self.crossOriginIsolated
+      ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
     ort.env.wasm.proxy = false;
     ort.env.wasm.wasmPaths = ORT_BASE;
   }
@@ -94,7 +96,7 @@ function phonemize(text, espeakVoice) {
   });
 }
 function phonemizeUma(text, espeakVoice) {
-  var preparar = (!phonModule || phonCalls >= 6)
+  var preparar = (!phonModule || phonCalls >= 24)
     ? newPhonemizer()
     : Promise.resolve(phonModule);
   return preparar.then(function (mod) {

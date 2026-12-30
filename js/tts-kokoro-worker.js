@@ -95,7 +95,7 @@ function phonemize(text) {
   });
 }
 function phonemizeUma(text) {
-  var preparar = (!phonModule || phonCalls >= 6)
+  var preparar = (!phonModule || phonCalls >= 24)
     ? newPhonemizer() : Promise.resolve(phonModule);
   return preparar.then(function (mod) {
     phonCalls++;
@@ -134,20 +134,14 @@ function initKokoro(modelBuffer, bins, forceWasm) {
     var liberar = session && session.release
       ? session.release().catch(function () {}) : Promise.resolve();
     return liberar.then(function () {
-      /* WebGPU quando o aparelho tem (muito mais rápido); senão
-         WASM. Se a criação com WebGPU falhar, tenta só WASM. */
-      var tentar = function (providers) {
-        return ort.InferenceSession.create(modelBuffer, {
-          executionProviders: providers,
-          graphOptimizationLevel: 'all'
-        });
-      };
-      var comGpu = (!forceWasm && navigator.gpu && navigator.gpu.requestAdapter)
-        ? navigator.gpu.requestAdapter().then(function (adapter) {
-            return adapter ? tentar(['webgpu', 'wasm']) : tentar(['wasm']);
-          })
-        : tentar(['wasm']);
-      return comGpu.catch(function () { return tentar(['wasm']); });
+      /* O modelo baixado é q8 (quantização dinâmica): no WebGPU ele
+         pode travar/gerar áudio errado; WebGPU só é rápido com fp32
+         (326 MB). Com q8, o caminho certo é WASM multithread
+         (Document-Isolation-Policy libera SharedArrayBuffer). */
+      return ort.InferenceSession.create(modelBuffer, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all'
+      });
     }).then(function (s) {
       session = s;
       return { sampleRate: 24000 };

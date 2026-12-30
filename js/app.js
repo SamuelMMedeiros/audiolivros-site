@@ -3261,6 +3261,13 @@ return html;
 
   /* ---------------- player ---------------- */
   function estadoPlayer() { return (Player && Player.state) || {}; }
+  function statusVozPlayer(st) {
+    if (!st.gerando) return st.erro || "";
+    var seg = st.gerandoDesde
+      ? Math.max(0, Math.round((Date.now() - st.gerandoDesde) / 1000)) : 0;
+    var base = "Preparando a voz…" + (seg >= 3 ? " " + seg + "s" : "");
+    return st.erro ? st.erro + " " + base : base;
+  }
   async function tocarLivro(livro, capitulo, frase) {
     if (!Player) { toast("Player indisponível neste navegador."); return; }
     if (Player.unlock) Player.unlock(); // dentro do gesto do toque
@@ -3338,7 +3345,7 @@ return html;
       '<span class="player-capitulo">' + icone("menu_book") +
       esc(st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1)) + "</span>" +
       '<p class="player-status" id="player-status" role="status" aria-live="polite">' +
-      esc(st.gerando ? "Preparando a voz…" : (st.erro || "")) + "</p>" +
+      esc(statusVozPlayer(st)) + "</p>" +
       '<div class="player-progresso"><input type="range" id="player-frase" min="0" max="' +
       Math.max(0, total - 1) + '" step="1" value="' + frase + '" aria-label="Posição no capítulo (frase)">' +
       '<div class="player-tempos"><span>Frase ' + (total ? frase + 1 : 0) + " de " + total + "</span>" +
@@ -3506,7 +3513,7 @@ return html;
     if (vozChip) vozChip.textContent = "Voz · " + nomeVozAtualPlayer();
     var statusPlayer = $("#player-status");
     if (statusPlayer) {
-      var textoStatus = st.gerando ? "Preparando a voz…" : (st.erro || "");
+      var textoStatus = statusVozPlayer(st);
       if (statusPlayer.textContent !== textoStatus) {
         statusPlayer.textContent = textoStatus;
       }
@@ -4037,7 +4044,7 @@ return html;
       }
       var subMini = $(".mini-info span", el);
       if (subMini) {
-        var textoSub = st.gerando ? "Preparando a voz…"
+        var textoSub = st.gerando ? statusVozPlayer(st)
           : (st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1));
         if (subMini.textContent !== textoSub) subMini.textContent = textoSub;
       }
@@ -4061,7 +4068,7 @@ return html;
       '<button type="button" class="mini-capa" id="mini-abrir-capa" aria-label="Abrir player">' +
       capaHtml(l || { titulo: st.titulo, capaUrl: capa }) + "</button>" +
       '<button type="button" class="mini-info" id="mini-abrir"><b>' + esc(st.titulo || (l && l.titulo) || "") +
-      "</b><span>" + esc(st.gerando ? "Preparando a voz…"
+      "</b><span>" + esc(st.gerando ? statusVozPlayer(st)
         : (st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1))) + "</span></button>" +
       '<button type="button" class="mini-btn mini-ocultar-celular" id="mini-voltar" aria-label="Voltar ' + passoV + ' segundos">' +
       icone("replay") + "<small>" + passoV + "</small></button>" +

@@ -279,7 +279,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=12');
+    worker = new Worker('js/tts-worker.js?v=13');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -355,7 +355,7 @@
       var config = JSON.parse(parts[1]);
       return chamarWorker(
         { type: 'init', model: parts[0], config: config },
-        [parts[0]], 120000);
+        [parts[0]], 60000);
     }).then(function () {
       vozCarregada = id;
       return v;
@@ -407,9 +407,9 @@
     return ensureVoice(id).then(function () {
       return chamarWorker(
         { type: 'speak', text: String(text || ''), speed: speed || 1 },
-        [], 90000);
+        [], 45000);
     }).catch(function (e) {
-      if (tentouDeNovo || /cancelada|reiniciado|Baixe/i.test(
+      if (tentouDeNovo || /cancelada|reiniciado|Baixe|demorou/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
       return synthesizeInterno(id, text, speed, true);
@@ -430,6 +430,7 @@
     remove: remove,
     synthesize: synthesize,
     ensureVoice: ensureVoice,
+    isWarm: function (id) { return vozCarregada === id; },
     reset: reset,
     cancelQueued: function () { geracaoFila++; }
   };

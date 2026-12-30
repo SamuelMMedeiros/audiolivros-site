@@ -297,7 +297,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=2');
+    worker = new Worker('js/tts-kokoro-worker.js?v=3');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -388,15 +388,22 @@
     });
   }
 
-  function ensureVoice(forceWasm) {
+  function ensureVoice(id) {
     if (!isDownloaded()) {
       return Promise.reject(new Error(
         'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
     }
-    if (carregado && !forceWasm) return Promise.resolve(true);
-    return garantirBinsExtras().then(function () { return ensureVoiceInterno(forceWasm); });
+    if (carregado) return Promise.resolve(true);
+    // Bins expressivos só quando a voz pedida usa um deles: a Dora e
+    // a Mistura não esperam download/conferência que não usam.
+    var v = id ? byId(id) : null;
+    var precisaExtra = !v || v.receita.some(function (parte) {
+      return BINS_EXTRAS.indexOf(parte.bin) >= 0;
+    });
+    var preparar = precisaExtra ? garantirBinsExtras() : Promise.resolve();
+    return preparar.then(function () { return ensureVoiceInterno(); });
   }
-  function ensureVoiceInterno(forceWasm) {
+  function ensureVoiceInterno() {
     var leituras = [opfsFile('kokoro-model.onnx')
       .then(function (f) { return f.arrayBuffer(); })];
     BINS.forEach(function (b) {
@@ -411,8 +418,8 @@
         transfer.push(parts[i + 1]);
       });
       return chamarWorker(
-        { type: 'init', model: parts[0], bins: bins, forceWasm: !!forceWasm },
-        transfer, 150000);
+        { type: 'init', model: parts[0], bins: bins },
+        transfer, 60000);
     }).then(function () {
       carregado = true;
       return true;
@@ -464,16 +471,16 @@
       return chamarWorker(
         { type: 'speak', text: String(text || ''), receita: v.receita,
           speed: (speed || 1) * (v.velocidadePerfil || 1) },
-        [], 90000);
+        [], 45000);
     }
-    return ensureVoice().then(falar).catch(function (e) {
-      /* Nenhuma voz baixada falha de primeira: worker novo, só
-         WASM (WebGPU Android às vezes cria a sessão e quebra na
-         inferência) e uma segunda tentativa antes de fallback. */
-      if (/cancelada|reiniciado|Baixe|preparar as vozes expressivas/i.test(
+    return ensureVoice(id).then(falar).catch(function (e) {
+      /* Erro rápido tenta uma vez com worker novo. Demora/timeout
+         NÃO tenta de novo: repetir a síntese lenta era o silêncio
+         de minutos; o player cai para outra voz na hora. */
+      if (/cancelada|reiniciado|Baixe|preparar as vozes expressivas|demorou/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
-      return ensureVoice(true).then(falar);
+      return ensureVoice(id).then(falar);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);
       if (!pcm.length) throw new Error('A voz não gerou som nesta frase.');
@@ -492,6 +499,7 @@
     remove: remove,
     synthesize: synthesize,
     ensureVoice: ensureVoice,
+    isWarm: function () { return carregado; },
     reset: reset,
     cancelQueued: function () { geracaoFila++; },
     totalMB: TOTAL_MB,

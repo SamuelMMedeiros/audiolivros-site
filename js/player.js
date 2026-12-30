@@ -366,7 +366,8 @@
     sonoRestanteMs: null,    // null = sem timer
     sonoFimCapitulo: false,
     erro: '',                // último erro de voz (mostrado na interface)
-    gerando: false           // no site não há geração de áudio (ver topo)
+    gerando: false,          // sintetizando a frase atual
+    gerandoDesde: 0          // início da espera (contador na tela)
   };
 
   var onState = null;
@@ -390,7 +391,16 @@
   var autoplayBlocked = false;
   var audioUnlocked = false;
   var fallbackVoiceId = '';    // voz baixada assumindo quando a escolhida falha
+  var fallbackTemporario = false; // Piper imediata enquanto o Kokoro aquece
   var neuralWatchdog = null;   // destrava síntese que nunca vira som
+  var gerandoTicker = null;    // contador "Preparando a voz… Ns"
+  function startGerandoTicker() {
+    if (gerandoTicker) return;
+    gerandoTicker = setInterval(function () {
+      if (state.gerando) emit();
+      else { clearInterval(gerandoTicker); gerandoTicker = null; }
+    }, 1000);
+  }
   var unsavedSeconds = 0;
 
   function emit() {
@@ -544,6 +554,13 @@
     var id = s.vozPadrao || (book && book.vozId) || 'kokoro:dora';
     return isExpressiveId(id) ? 'kokoro:dora' : id;
   }
+  // Motor real por trás do id: expressivas (qwen:/vox:) rodam no
+  // mesmo Kokoro das kokoro:* — falhar uma é falhar o motor inteiro,
+  // nunca "continuar" com outra alias recém-resetada.
+  function motorKey(id) {
+    var prefixo = String(id || '').split(':')[0];
+    return prefixo === 'piper' ? 'piper' : 'kokoro';
+  }
   function vozCatalogoBaixada(id) {
     if (A.PiperVoices && A.PiperVoices.isNeural(id)) {
       return A.PiperVoices.isDownloaded(id);
@@ -565,7 +582,7 @@
      'vox:marina', 'qwen:sofia', 'qwen:nicolau', 'qwen:rafael',
      'vox:rafael'].forEach(function (id) {
       if (vozCatalogoBaixada(id) && !failedNeuralVoices[id] &&
-          !failedNeuralMotors[id.split(':')[0]]) ids.push(id);
+          !failedNeuralMotors[motorKey(id)]) ids.push(id);
     });
     return ids;
   }
@@ -586,8 +603,34 @@
       (A.PiperVoices && A.PiperVoices.isNeural(id));
     if (!ehCatalogo) { fallbackVoiceId = ''; return; }
     if (vozCatalogoBaixada(id)) {
-      if (!failedNeuralVoices[id] && !failedNeuralMotors[id.split(':')[0]]) {
-        fallbackVoiceId = '';
+      if (!failedNeuralVoices[id] && !failedNeuralMotors[motorKey(id)]) {
+        // Som imediato: Kokoro ainda frio (sessão não criada) pode
+        // levar dezenas de segundos na primeira frase. Se há Piper
+        // baixada, ela começa já e o Kokoro aquece em segundo plano;
+        // quando estiver pronto, a próxima frase volta para a voz
+        // escolhida (speakCurrent confere). Sem Piper, segue Kokoro.
+        var kokoroFrio = motorKey(id) === 'kokoro' && A.KokoroVoices &&
+          A.KokoroVoices.isWarm && !A.KokoroVoices.isWarm() &&
+          !warmNeuralMotors.kokoro;
+        var piperPronta = vozesCatalogoBaixadas().filter(function (x) {
+          return motorKey(x) === 'piper';
+        })[0];
+        if (kokoroFrio && piperPronta && !fallbackVoiceId) {
+          fallbackVoiceId = piperPronta;
+          fallbackTemporario = true;
+          var msgFrio = nomeVozCatalogo(id) + ' está aquecendo neste ' +
+            'aparelho; comecei já com ' + nomeVozCatalogo(piperPronta) +
+            ' e volto para ela assim que estiver pronta.';
+          state.erro = msgFrio;
+          if (onError) { try { onError(msgFrio); } catch (e) {} }
+          if (A.KokoroVoices.ensureVoice) {
+            A.KokoroVoices.ensureVoice(id).then(function () {
+              warmNeuralMotors.kokoro = true;
+            }).catch(function () {});
+          }
+          return;
+        }
+        if (!fallbackTemporario) fallbackVoiceId = '';
       }
       return;
     }
@@ -712,14 +755,17 @@
     if (!limpo) return [];
     var pedacos = [];
     var resto = limpo;
-    while (resto.length > 170) {
+    // Primeiro pedaço curto (~70): o primeiro som sai rápido mesmo
+    // com o motor lento; os seguintes (~130) mantêm o ritmo.
+    while (resto.length > (pedacos.length ? 130 : 70)) {
+      var limite = pedacos.length ? 130 : 70;
       var corte = -1;
       ['. ', '! ', '? ', '; ', ', '].forEach(function (sep) {
-        var i = resto.lastIndexOf(sep, 170);
+        var i = resto.lastIndexOf(sep, limite);
         if (i > corte) corte = i + sep.length - 1;
       });
-      if (corte < 70) corte = resto.lastIndexOf(' ', 170);
-      if (corte < 70) corte = 170;
+      if (corte < 35) corte = resto.lastIndexOf(' ', limite);
+      if (corte < 35) corte = limite;
       pedacos.push(resto.slice(0, corte + 1).trim());
       resto = resto.slice(corte + 1).trim();
     }
@@ -735,6 +781,8 @@
     state.tocando = true;
     state.erro = state.erro || '';
     state.gerando = true;
+    state.gerandoDesde = Date.now();
+    startGerandoTicker();
     emit();
     updateMediaSession();
 
@@ -760,14 +808,18 @@
     function tocarPedaco(indice) {
       if (gen !== generation || !state.tocando) return;
       state.gerando = true;
+      if (!state.gerandoDesde) state.gerandoDesde = Date.now();
       emit();
       clearNeuralWatchdog();
-      var motorDaFrase = vozDaFrase.split(':')[0];
+      var motorDaFrase = motorKey(vozDaFrase);
       var temOutroMotor = vozesCatalogoBaixadas().some(function (id) {
-        return id.split(':')[0] !== motorDaFrase;
-      });
-      var limiteWatchdog = warmNeuralMotors[motorDaFrase] ? 45000
-        : (temOutroMotor ? 75000 : 130000);
+        return motorKey(id) !== motorDaFrase;
+      }) || !!findVoice(vozEscolhidaId());
+      // Orçamento de silêncio curto: passou disso, outra voz
+      // (Piper baixada ou navegador) assume na hora. Esperar
+      // 75-130s mudo era o defeito relatado no POCO.
+      var limiteWatchdog = warmNeuralMotors[motorDaFrase] ? 25000
+        : (temOutroMotor ? 20000 : 45000);
       neuralWatchdog = setTimeout(function () {
         if (gen !== generation || !state.tocando) return;
         resetNeuralMotor(vozDaFrase, 'A voz demorou demais nesta frase.');
@@ -790,6 +842,7 @@
             throw new Error('a voz gerou um áudio vazio');
           }
           state.gerando = false;
+          state.gerandoDesde = 0;
           var audio = unlockNeuralAudio() || new Audio();
           neuralAudio = audio;
           if (neuralUrl) { try { URL.revokeObjectURL(neuralUrl); } catch (e) {} }
@@ -799,7 +852,7 @@
           audio.onplaying = function () {
             if (gen !== generation) return;
             clearNeuralWatchdog();
-            warmNeuralMotors[vozDaFrase.split(':')[0]] = true;
+            warmNeuralMotors[motorKey(vozDaFrase)] = true;
             if (!speakingSince) speakingSince = Date.now();
             if (state.erro) { state.erro = ''; emit(); }
           };
@@ -846,10 +899,11 @@
   function neuralFallback(message, failedId, motorFailure) {
     clearNeuralWatchdog();
     if (failedId) failedNeuralVoices[failedId] = true;
-    if (failedId && motorFailure) failedNeuralMotors[failedId.split(':')[0]] = true;
+    if (failedId && motorFailure) failedNeuralMotors[motorKey(failedId)] = true;
     cancelQueuedMotors();
     stopNeuralAudio();
     state.gerando = false;
+    state.gerandoDesde = 0;
     neuralCache.clear();
     var baixadas = vozesCatalogoBaixadas();
     if (baixadas.length) {
@@ -897,6 +951,11 @@
       state.frase++;
     }
     if (state.frase >= ch.frases.length) { advanceChapterOrFinish(); return; }
+    if (fallbackTemporario && warmNeuralMotors.kokoro) {
+      fallbackTemporario = false;
+      fallbackVoiceId = '';
+      state.erro = '';
+    }
     prepararFallbackDownload();
     var gen = ++generation;
     if (neuralVoiceId()) { speakNeural(text, ch, gen); return; }
@@ -1006,6 +1065,7 @@
     cancelQueuedMotors();
     stopNeuralAudio();
     state.gerando = false;
+    state.gerandoDesde = 0;
     if (synth) synth.cancel();
     state.tocando = false;
     flushListeningSeconds();
@@ -1073,6 +1133,7 @@
       failedNeuralMotors = {};
       autoplayBlocked = false;
       fallbackVoiceId = '';
+      fallbackTemporario = false;
       cancelQueuedMotors();
       neuralCache.clear();
       var token = ++playToken;
@@ -1252,6 +1313,7 @@
       failedNeuralMotors = {};
       autoplayBlocked = false;
       fallbackVoiceId = '';
+      fallbackTemporario = false;
       cancelQueuedMotors();
       // Troca de voz vale já: invalida síntese/áudio da voz antiga
       // (inclusive pré-gerada da próxima frase e a frase atual em
