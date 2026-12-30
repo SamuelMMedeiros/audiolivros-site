@@ -299,7 +299,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=6');
+    worker = new Worker('js/tts-kokoro-worker.js?v=7');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

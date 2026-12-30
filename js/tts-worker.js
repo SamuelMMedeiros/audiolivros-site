@@ -51,8 +51,11 @@ function ensureRuntime() {
     importScripts(ORT_BASE + 'ort.min.js');
     ort = self.ort;
     if (!ort) throw new Error('motor de voz não carregou');
-    ort.env.wasm.numThreads = self.crossOriginIsolated
-      ? Math.min(2, navigator.hardwareConcurrency || 1) : 1;
+    /* Threads pelo tier: aparelho fraco roda 1 (sem contenção),
+       os demais 2 — 4 threads disputavam CPU com a reprodução. */
+    ort.env.wasm.numThreads = self.crossOriginIsolated &&
+      (navigator.hardwareConcurrency || 1) > 4 &&
+      !(navigator.deviceMemory && navigator.deviceMemory <= 2) ? 2 : 1;
     ort.env.wasm.proxy = false;
     ort.env.wasm.wasmPaths = ORT_BASE;
   }

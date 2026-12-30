@@ -1696,6 +1696,9 @@
         ? seloVoz("Baixada") : "") +
       (voz.tipo === "expressiva" ? seloVoz("Narra no aparelho") : "") +
       (piper && piper.baixada ? seloVoz("Baixada") : "") +
+      (voz.id === "piper:faber" && Player && Player.tierAparelho &&
+       Player.tierAparelho().nivel !== "forte"
+        ? seloVoz("Recomendada neste aparelho", "selo-uso") : "") +
       (emUso ? seloVoz(
         (voz.motor === "piper" && piper && piper.baixada) ||
         (voz.motor === "kokoro" && kokoroInfo(voz.id) && kokoroInfo(voz.id).baixada)

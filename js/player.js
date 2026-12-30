@@ -402,6 +402,72 @@
     }, 1000);
   }
   var unsavedSeconds = 0;
+  /* ---- Tiers por capacidade do aparelho ----
+     Nenhum aparelho fica de fora: fraco narra com a voz leve
+     (Piper) e pedaços maiores/pré-geração funda; forte usa
+     Kokoro com pedaço menor e resposta rápida. A medida real
+     de síntese (ms por caractere, guardada) rebaixa o tier se
+     o papel prometer mais que o aparelho entrega. */
+  var tierCache = null;
+  function rtfGuardado(motor) {
+    try { return Number(localStorage.getItem('audiolivros_rtf_' + motor)) || 0; }
+    catch (e) { return 0; }
+  }
+  function tierAparelho() {
+    if (tierCache) return tierCache;
+    var cores = navigator.hardwareConcurrency || 2;
+    var mem = navigator.deviceMemory || 0; // 0 = navegador não conta
+    var nivel = 'medio';
+    if (cores >= 8 && (mem === 0 || mem >= 4) && self.crossOriginIsolated) nivel = 'forte';
+    else if (cores <= 4 || (mem && mem <= 2)) nivel = 'fraco';
+    var rtf = rtfGuardado('kokoro');
+    if (rtf > 70 && nivel === 'forte') nivel = 'medio';
+    if (rtf > 110) nivel = 'fraco';
+    var params = {
+      forte: { primeiro: 80, resto: 240, prefetch: 2 },
+      medio: { primeiro: 70, resto: 200, prefetch: 2 },
+      fraco: { primeiro: 60, resto: 320, prefetch: 3 }
+    }[nivel];
+    tierCache = { nivel: nivel, cores: cores, memoriaGB: mem,
+      primeiro: params.primeiro, resto: params.resto, prefetch: params.prefetch };
+    return tierCache;
+  }
+  /* Cache de áudio gerado (Cache Storage): frase já narrada volta
+     instantânea em qualquer aparelho, sem sintetizar de novo.
+     Chave é hash de voz+texto+velocidade — texto do livro não
+     fica guardado na chave. Teto de itens com poda simples. */
+  function hashTexto(s) {
+    var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
+  }
+  var AUDIO_CACHE = 'audiolivros-audio-v1';
+  function audioCacheLer(chave) {
+    if (!self.caches) return Promise.resolve(null);
+    return caches.open(AUDIO_CACHE)
+      .then(function (c) { return c.match('/__audio/' + chave); })
+      .then(function (r) { return r ? r.blob() : null; })
+      .catch(function () { return null; });
+  }
+  function audioCacheGravar(chave, blob) {
+    if (!self.caches || !blob) return;
+    caches.open(AUDIO_CACHE).then(function (c) {
+      return c.put('/__audio/' + chave, new Response(blob))
+        .then(function () { return c.keys(); })
+        .then(function (keys) {
+          if (keys.length <= 240) return null;
+          return Promise.all(keys.slice(0, keys.length - 240)
+            .map(function (k) { return c.delete(k); }));
+        });
+    }).catch(function () {});
+  }
+
 
   function emit() {
     if (onState) {
@@ -610,8 +676,8 @@
         // quando estiver pronto, a próxima frase volta para a voz
         // escolhida (speakCurrent confere). Sem Piper, segue Kokoro.
         var kokoroFrio = motorKey(id) === 'kokoro' && A.KokoroVoices &&
-          A.KokoroVoices.isWarm && !A.KokoroVoices.isWarm() &&
-          !warmNeuralMotors.kokoro;
+          ((A.KokoroVoices.isWarm && !A.KokoroVoices.isWarm() &&
+            !warmNeuralMotors.kokoro) || tierAparelho().nivel === 'fraco');
         var piperPronta = vozesCatalogoBaixadas().filter(function (x) {
           return motorKey(x) === 'piper';
         })[0];
@@ -699,7 +765,23 @@
     var key = vozId + ':' + (book ? book.id : '') + ':' + cap + ':' + fra +
       ':' + pedaco + ':' + neuralSpeed().toFixed(2) + ':' + text.length;
     if (!neuralCache.has(key)) {
-      var promise = sintetizarNeural(vozId, text, neuralSpeed());
+      var chaveAudio = hashTexto(vozId + '|' + neuralSpeed().toFixed(2) + '|' + text);
+      var promise = audioCacheLer(chaveAudio).then(function (guardado) {
+        if (guardado && guardado.size) return guardado;
+        var inicio = Date.now();
+        return sintetizarNeural(vozId, text, neuralSpeed()).then(function (blob) {
+          var msPorChar = (Date.now() - inicio) / Math.max(1, text.length);
+          var motor = motorKey(vozId);
+          var anterior = rtfGuardado(motor);
+          try {
+            localStorage.setItem('audiolivros_rtf_' + motor,
+              String(anterior ? Math.round(anterior * 0.6 + msPorChar * 0.4)
+                              : Math.round(msPorChar)));
+          } catch (e) {}
+          audioCacheGravar(chaveAudio, blob);
+          return blob;
+        });
+      });
       // Falha não fica em cache: próxima tentativa gera de novo.
       promise.catch(function () { neuralCache.delete(key); });
       neuralCache.set(key, promise);
@@ -770,8 +852,9 @@
     // chamada de síntese paga fonemização+inferência, e pedaço
     // pequeno demais fazia a geração perder para a reprodução
     // (engasgo entre pedaços). 240 chars ≈ 15s de áudio por vez.
-    while (resto.length > (pedacos.length ? 240 : 80)) {
-      var limite = pedacos.length ? 240 : 80;
+    var tier = tierAparelho();
+    while (resto.length > (pedacos.length ? tier.resto : tier.primeiro)) {
+      var limite = pedacos.length ? tier.resto : tier.primeiro;
       var corte = -1;
       ['. ', '! ', '? ', '; ', ', '].forEach(function (sep) {
         var i = resto.lastIndexOf(sep, limite);
@@ -806,17 +889,17 @@
       var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
       // Dois pedaços à frente: a fila serial gera enquanto o atual
       // toca, e a folga absorve variação de velocidade do motor.
-      for (var d = 1; d <= 2; d++) {
+      for (var d = 1; d <= tierAparelho().prefetch; d++) {
         if (indice + d < pedacos.length) {
           neuralBlob(cap, fra, indice + d, pedacos[indice + d], vozDaFrase)
             .catch(function () {});
         }
       }
-      if (indice + 2 >= pedacos.length && fra + 1 < ch.frases.length) {
+      if (indice + tierAparelho().prefetch >= pedacos.length && fra + 1 < ch.frases.length) {
         var proxTexto = prepared.get(cap + ':' + (fra + 1)) ||
           normalize(ch.frases[fra + 1]);
         var proxPedacos = splitNeuralText(proxTexto);
-        for (var p = 0; p < Math.min(2, proxPedacos.length); p++) {
+        for (var p = 0; p < Math.min(tierAparelho().prefetch, proxPedacos.length); p++) {
           if (/[A-Za-zÀ-ÿ0-9]/.test(proxPedacos[p])) {
             neuralBlob(cap, fra + 1, p, proxPedacos[p], vozDaFrase)
               .catch(function () {});
@@ -1354,6 +1437,7 @@
     },
 
     unlock: function () { unlockNeuralAudio(); },
+    tierAparelho: tierAparelho,
 
     // minutos > 0: timer; -1: fim do capítulo; null/0: desliga.
     setSleep: function (minutos) {
