@@ -270,7 +270,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=1');
+    worker = new Worker('js/tts-kokoro-worker.js?v=2');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -316,12 +316,12 @@
     });
   }
 
-  function ensureVoice() {
+  function ensureVoice(forceWasm) {
     if (!isDownloaded()) {
       return Promise.reject(new Error(
         'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
     }
-    if (carregado) return Promise.resolve(true);
+    if (carregado && !forceWasm) return Promise.resolve(true);
     var leituras = [opfsFile('kokoro-model.onnx')
       .then(function (f) { return f.arrayBuffer(); })];
     BINS.forEach(function (b) {
@@ -336,7 +336,8 @@
         transfer.push(parts[i + 1]);
       });
       return chamarWorker(
-        { type: 'init', model: parts[0], bins: bins }, transfer, 240000);
+        { type: 'init', model: parts[0], bins: bins, forceWasm: !!forceWasm },
+        transfer, 240000);
     }).then(function () {
       carregado = true;
       return true;
@@ -381,11 +382,21 @@
   function synthesizeInterno(id, text, speed) {
     var v = byId(id);
     if (!v) return Promise.reject(new Error('Voz desconhecida.'));
-    return ensureVoice().then(function () {
+    function falar() {
       return chamarWorker(
         { type: 'speak', text: String(text || ''), receita: v.receita,
           speed: speed || 1 },
         [], 180000);
+    }
+    return ensureVoice().then(falar).catch(function (e) {
+      /* WebGPU criou a sessão mas falhou ao rodar (acontece em
+         alguns Android): recria só em WASM e tenta uma vez antes
+         de qualquer fallback para a voz do navegador. */
+      if (!/inferência da voz falhou/.test(String((e && e.message) || ''))) {
+        throw e;
+      }
+      carregado = false;
+      return ensureVoice(true).then(falar);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);
       if (!pcm.length) throw new Error('A voz não gerou som nesta frase.');

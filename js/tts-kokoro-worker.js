@@ -28,6 +28,13 @@ var phonWasm = null;
 var phonData = null;
 var phonModule = null;
 var phonCalls = 0;
+/* O Emscripten captura Module.print UMA vez na criação do módulo
+   (var out = Module["print"]): reassinar mod.print depois não
+   muda nada e a saída some — foi o que derrubou a Dora no POCO
+   ("não consegui preparar a frase"). Por isso o print passado na
+   criação escreve nestas variáveis compartilhadas. */
+var phonLines = null;
+var phonErrLines = null;
 var queue = Promise.resolve();
 
 function fetchBuffer(url) {
@@ -68,8 +75,8 @@ function newPhonemizer() {
   return self.createPiperPhonemize({
     wasmBinary: phonWasm.slice(0),
     getPreloadedPackage: function () { return phonData.slice(0); },
-    print: function () {},
-    printErr: function () {},
+    print: function (data) { if (phonLines) phonLines.push(data); },
+    printErr: function (data) { if (phonErrLines) phonErrLines.push(data); },
     locateFile: function (path) {
       if (path.endsWith('.wasm')) return PHON_BASE + 'piper_phonemize.wasm';
       if (path.endsWith('.data')) return PHON_BASE + 'piper_phonemize.data';
@@ -78,30 +85,47 @@ function newPhonemizer() {
   }).then(function (mod) { phonModule = mod; return mod; });
 }
 
-/* Texto -> fonemas IPA pt-BR (array de símbolos). */
+/* Texto -> fonemas IPA pt-BR (array de símbolos). Falha de
+   fonemização tenta uma vez com módulo novo antes de desistir:
+   o fonemizador vaza memória e pode abortar no meio do livro. */
 function phonemize(text) {
+  return phonemizeUma(text).catch(function () {
+    phonModule = null;
+    return phonemizeUma(text);
+  });
+}
+function phonemizeUma(text) {
   var preparar = (!phonModule || phonCalls >= 6)
     ? newPhonemizer() : Promise.resolve(phonModule);
   return preparar.then(function (mod) {
     phonCalls++;
     var lines = [];
-    mod.print = function (data) { lines.push(data); };
-    mod.callMain([
-      '-l', 'pt-br',
-      '--input', JSON.stringify([{ text: text }]),
-      '--espeak_data', '/espeak-ng-data'
-    ]);
+    var errLines = [];
+    phonLines = lines;
+    phonErrLines = errLines;
+    try {
+      mod.callMain([
+        '-l', 'pt-br',
+        '--input', JSON.stringify([{ text: text }]),
+        '--espeak_data', '/espeak-ng-data'
+      ]);
+    } finally {
+      phonLines = null;
+      phonErrLines = null;
+    }
     for (var i = 0; i < lines.length; i++) {
       try {
         var parsed = JSON.parse(lines[i]);
         if (parsed && Array.isArray(parsed.phonemes)) return parsed.phonemes;
       } catch (e) { /* linha que não é JSON: ignora */ }
     }
-    throw new Error('não consegui preparar a frase para a voz');
+    var detalhe = errLines.join(' ').slice(0, 120);
+    throw new Error('fonemização pt-BR não retornou fonemas' +
+      (detalhe ? ' (' + detalhe + ')' : ''));
   });
 }
 
-function initKokoro(modelBuffer, bins) {
+function initKokoro(modelBuffer, bins, forceWasm) {
   return ensureRuntime().then(function () {
     estilos = {};
     Object.keys(bins || {}).forEach(function (nome) {
@@ -118,7 +142,7 @@ function initKokoro(modelBuffer, bins) {
           graphOptimizationLevel: 'all'
         });
       };
-      var comGpu = (navigator.gpu && navigator.gpu.requestAdapter)
+      var comGpu = (!forceWasm && navigator.gpu && navigator.gpu.requestAdapter)
         ? navigator.gpu.requestAdapter().then(function (adapter) {
             return adapter ? tentar(['webgpu', 'wasm']) : tentar(['wasm']);
           })
@@ -186,7 +210,10 @@ function sintetizarPedaco(texto, receita, speed) {
       speed: new ort.Tensor('float32',
         [Math.min(2, Math.max(0.5, speed || 1))], [1])
     };
-    return session.run(feeds);
+    return session.run(feeds).catch(function (e) {
+      throw new Error('inferência da voz falhou: ' +
+        String((e && e.message) || e).slice(0, 140));
+    });
   }).then(function (out) {
     return out.waveform.data;
   });
@@ -219,7 +246,7 @@ self.onmessage = function (event) {
   var msg = event.data || {};
   var id = msg.id;
   queue = queue.then(function () {
-    if (msg.type === 'init') return initKokoro(msg.model, msg.bins);
+    if (msg.type === 'init') return initKokoro(msg.model, msg.bins, msg.forceWasm);
     if (msg.type === 'speak') return synthesize(msg.text, msg.receita, msg.speed);
     if (msg.type === 'release') {
       var liberar = session && session.release

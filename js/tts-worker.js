@@ -29,6 +29,12 @@ var phonWasm = null;   // ArrayBuffer do piper_phonemize.wasm
 var phonData = null;   // ArrayBuffer do piper_phonemize.data (eSpeak)
 var phonModule = null;
 var phonCalls = 0;
+/* O Emscripten captura Module.print UMA vez na criação do módulo
+   (var out = Module["print"]): reassinar mod.print depois não
+   muda nada e a saída some — foi o que derrubou as vozes neurais
+   no POCO. O print da criação escreve nestas variáveis. */
+var phonLines = null;
+var phonErrLines = null;
 var queue = Promise.resolve();
 
 function fetchBuffer(url) {
@@ -68,8 +74,8 @@ function newPhonemizer() {
   return self.createPiperPhonemize({
     wasmBinary: phonWasm.slice(0),
     getPreloadedPackage: function () { return phonData.slice(0); },
-    print: function () {},
-    printErr: function () {},
+    print: function (data) { if (phonLines) phonLines.push(data); },
+    printErr: function (data) { if (phonErrLines) phonErrLines.push(data); },
     locateFile: function (path) {
       if (path.endsWith('.wasm')) return PHON_BASE + 'piper_phonemize.wasm';
       if (path.endsWith('.data')) return PHON_BASE + 'piper_phonemize.data';
@@ -82,25 +88,40 @@ function newPhonemizer() {
 }
 
 function phonemize(text, espeakVoice) {
+  return phonemizeUma(text, espeakVoice).catch(function () {
+    phonModule = null;
+    return phonemizeUma(text, espeakVoice);
+  });
+}
+function phonemizeUma(text, espeakVoice) {
   var preparar = (!phonModule || phonCalls >= 6)
     ? newPhonemizer()
     : Promise.resolve(phonModule);
   return preparar.then(function (mod) {
     phonCalls++;
     var lines = [];
-    mod.print = function (data) { lines.push(data); };
-    mod.callMain([
-      '-l', espeakVoice || 'pt-br',
-      '--input', JSON.stringify([{ text: text }]),
-      '--espeak_data', '/espeak-ng-data'
-    ]);
+    var errLines = [];
+    phonLines = lines;
+    phonErrLines = errLines;
+    try {
+      mod.callMain([
+        '-l', espeakVoice || 'pt-br',
+        '--input', JSON.stringify([{ text: text }]),
+        '--espeak_data', '/espeak-ng-data'
+      ]);
+    } finally {
+      phonLines = null;
+      phonErrLines = null;
+    }
     for (var i = 0; i < lines.length; i++) {
       try {
         var parsed = JSON.parse(lines[i]);
         if (parsed && Array.isArray(parsed.phoneme_ids)) return parsed.phoneme_ids;
       } catch (e) { /* linha que não é JSON: ignora */ }
     }
-    throw new Error('não consegui preparar a frase para a voz');
+    var detalhe = errLines.join(' ').slice(0, 120);
+    throw new Error('fonemização pt-BR não retornou fonemas' +
+      (detalhe ? ' (' + detalhe + ')' : ''));
   });
 }
 
@@ -185,7 +206,8 @@ self.onmessage = function (event) {
   }).catch(function (error) {
     self.postMessage({
       id: id, ok: false,
-      error: 'A voz neural falhou nesta frase. Tente de novo.'
+      error: (error && error.message) ||
+        'A voz neural falhou nesta frase. Tente de novo.'
     });
   });
 };
