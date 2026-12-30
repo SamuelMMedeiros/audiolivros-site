@@ -947,6 +947,21 @@
       restartIfPlaying();
     },
 
+    // Troca a voz do livro atual. A interface já salvou a escolha
+    // (livro + padrão); aqui só limpamos uma falha neural anterior
+    // e, se estava narrando, a frase atual recomeça na voz nova.
+    // Pausado continua pausado: selecionar não dá play sozinho.
+    setVoice: function (id) {
+      if (book && id) book.vozId = id;
+      neuralFailed = false;
+      neuralCache.clear();
+      consecutiveErrors = 0;
+      fastEnds = 0;
+      state.erro = '';
+      restartIfPlaying();
+      emit();
+    },
+
     // minutos > 0: timer; -1: fim do capítulo; null/0: desliga.
     setSleep: function (minutos) {
       // 0/null desliga de verdade, inclusive um timer anterior.
