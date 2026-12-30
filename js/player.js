@@ -54,6 +54,17 @@
   var VOICE_CREATED_ID = 'voicestudio-criada';   // mesmo id do app Android
   var VOICE_CLONED_ID = 'voicestudio-clonada';   // mesmo id do app Android
   var SAMPLE_TEXT = 'Olá. Esta é a voz que vai ler os seus livros.';
+  /* Processamento rápido online (opt-in, desligado de fábrica):
+     vozes neurais pt-BR processadas no servidor (função própria no
+     Netlify), áudio volta em MP3 e entra no mesmo cache de capítulo
+     das vozes locais. Sem consentimento, nada sai do aparelho; se o
+     servidor falhar, a narração cai para a voz local baixada. */
+  var VOZES_ONLINE_RAPIDAS = [
+    { id: 'online:francisca', nome: 'Francisca Rápida', genero: 'Feminina' },
+    { id: 'online:antonio', nome: 'Antônio Rápido', genero: 'Masculina' }
+  ];
+  function isOnlineRapida(id) { return /^online:/.test(String(id || '')); }
+  function onlineRapidoPermitido() { return !!settings().processamentoRapidoOnline; }
   var previewId = null; // voz cuja amostra está tocando (toque de novo para parar)
   // Estimativa de leitura pt-BR a 1x, para skip por segundos e duração.
   var CHARS_PER_SECOND = 14;
@@ -189,6 +200,17 @@
                 'ao fornecedor da voz (permitido por você).')
           : noVoiceMessage()
       }];
+      VOZES_ONLINE_RAPIDAS.forEach(function (v) {
+        list.push({
+          id: v.id, nome: v.nome, idioma: 'pt-BR', genero: v.genero,
+          padrao: false, local: false, online: true,
+          disponivel: onlineRapidoPermitido(), tipo: 'online-rapida',
+          baixada: onlineRapidoPermitido(),
+          motivo: onlineRapidoPermitido()
+            ? 'Online rápida — o texto da frase é processado no servidor e o áudio fica em cache neste aparelho.'
+            : 'Online rápida desligada: ligue “Processamento rápido online” só se concordar em enviar o texto narrado ao servidor.'
+        });
+      });
       pt.forEach(function (v) {
         var local = v.localService === true;
         list.push({
@@ -302,6 +324,7 @@
       if (id === VOICE_CREATED_ID || id === VOICE_CLONED_ID) return false;
       if (A.PiperVoices && A.PiperVoices.isNeural(id)) return false;
       if (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) return false;
+      if (isOnlineRapida(id)) return false;
       var s = settings();
       var wanted = id || s.vozPadrao;
       if (previewId === wanted && (synth.speaking || synth.pending)) {
@@ -343,6 +366,11 @@
       return true;
     },
     noVoiceMessage: noVoiceMessage,
+    isOnlineRapida: isOnlineRapida,
+    onlineRapidoPermitido: onlineRapidoPermitido,
+    amostraOnline: function (id) {
+      return sintetizarOnlineRapida(id, SAMPLE_TEXT, 1);
+    },
   };
 
   function clamp(value, min, max) {
@@ -627,9 +655,10 @@
   // nunca "continuar" com outra alias recém-resetada.
   function motorKey(id) {
     var prefixo = String(id || '').split(':')[0];
-    return prefixo === 'piper' ? 'piper' : 'kokoro';
+    return prefixo === 'piper' ? 'piper' : prefixo === 'online' ? 'online' : 'kokoro';
   }
   function vozCatalogoBaixada(id) {
+    if (isOnlineRapida(id)) return onlineRapidoPermitido();
     if (A.PiperVoices && A.PiperVoices.isNeural(id)) {
       return A.PiperVoices.isDownloaded(id);
     }
@@ -655,6 +684,8 @@
     return ids;
   }
   function nomeVozCatalogo(id) {
+    var online = VOZES_ONLINE_RAPIDAS.filter(function (v) { return v.id === id; })[0];
+    if (online) return online.nome;
     var listas = [];
     if (A.PiperVoices) listas = listas.concat(A.PiperVoices.list());
     if (A.KokoroVoices) listas = listas.concat(A.KokoroVoices.list());
@@ -667,6 +698,22 @@
   // Sem nenhuma baixada, o play pede o download (catalogoSemDownload).
   function prepararFallbackDownload() {
     var id = vozEscolhidaId();
+    if (isOnlineRapida(id)) {
+      if (onlineRapidoPermitido() && !failedNeuralVoices[id]) {
+        if (!fallbackTemporario) fallbackVoiceId = '';
+        return;
+      }
+      var locais = vozesCatalogoBaixadas();
+      if (locais.length && !fallbackVoiceId) {
+        fallbackVoiceId = locais[0];
+        var msgOnline = nomeVozCatalogo(id) + (onlineRapidoPermitido()
+          ? ' falhou agora; continuei com ' : ' está desligada; continuei com ') +
+          nomeVozCatalogo(fallbackVoiceId) + ', baixada neste aparelho.';
+        state.erro = msgOnline;
+        if (onError) { try { onError(msgOnline); } catch (e) {} }
+      }
+      return;
+    }
     var ehCatalogo = (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) ||
       (A.PiperVoices && A.PiperVoices.isNeural(id));
     if (!ehCatalogo) { fallbackVoiceId = ''; return; }
@@ -721,6 +768,11 @@
   }
   function catalogoSemDownload() {
     var id = vozEscolhidaId();
+    if (isOnlineRapida(id) && !onlineRapidoPermitido() &&
+        !vozesCatalogoBaixadas().length) {
+      return 'O processamento rápido online está desligado. Ligue em Vozes ' +
+        'se concordar em enviar o texto narrado ao servidor, ou baixe uma voz local.';
+    }
     if (vozesCatalogoBaixadas().length) return '';
     if (A.KokoroVoices && A.KokoroVoices.isKokoro(id) &&
         A.KokoroVoices.suportado() && !A.KokoroVoices.isDownloaded()) {
@@ -744,7 +796,29 @@
     if (failedNeuralVoices[id]) return '';
     return vozCatalogoBaixada(id) ? id : '';
   }
+  function sintetizarOnlineRapida(id, text, speed) {
+    if (!onlineRapidoPermitido()) {
+      return Promise.reject(new Error('processamento online desligado'));
+    }
+    var controle = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = controle ? setTimeout(function () { controle.abort(); }, 15000) : null;
+    return fetch('/.netlify/functions/tts-rapido', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+        'X-Audiolivros-Consentimento': 'online-rapido' },
+      body: JSON.stringify({ texto: text, voz: id, velocidade: speed }),
+      signal: controle ? controle.signal : undefined
+    }).then(function (r) {
+      if (timer) clearTimeout(timer);
+      if (!r.ok) throw new Error('voz online indisponível (' + r.status + ')');
+      return r.blob();
+    }).catch(function (e) {
+      if (timer) clearTimeout(timer);
+      throw e;
+    });
+  }
   function sintetizarNeural(id, text, speed) {
+    if (isOnlineRapida(id)) return sintetizarOnlineRapida(id, text, speed);
     if (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) {
       return A.KokoroVoices.synthesize(id, text, speed);
     }
@@ -754,6 +828,7 @@
     // Motor resetado está frio de novo: sem limpar o "warm", o
     // próximo cold start ganhava o watchdog curto e morria em loop.
     warmNeuralMotors[motorKey(id)] = false;
+    if (isOnlineRapida(id)) return;
     var motor = A.KokoroVoices && A.KokoroVoices.isKokoro(id)
       ? A.KokoroVoices : A.PiperVoices;
     if (motor && motor.reset) {
@@ -844,7 +919,7 @@
   }
   /* Frase longa em pedaços curtos: o primeiro som sai sem esperar
      sintetizar a frase inteira (era o "mudo e travado" no POCO). */
-  function splitNeuralText(text) {
+  function splitNeuralText(text, vozId) {
     var limpo = String(text || '').replace(/\s+/g, ' ').trim();
     if (!limpo) return [];
     var pedacos = [];
@@ -854,7 +929,8 @@
     // chamada de síntese paga fonemização+inferência, e pedaço
     // pequeno demais fazia a geração perder para a reprodução
     // (engasgo entre pedaços). 240 chars ≈ 15s de áudio por vez.
-    var tier = tierAparelho();
+    var tier = isOnlineRapida(vozId)
+      ? { primeiro: 240, resto: 900, prefetch: 4 } : tierAparelho();
     while (resto.length > (pedacos.length ? tier.resto : tier.primeiro)) {
       var limite = pedacos.length ? tier.resto : tier.primeiro;
       var corte = -1;
@@ -874,7 +950,7 @@
     var vozDaFrase = neuralVoiceId();
     var cap = state.capitulo;
     var fra = state.frase;
-    var pedacos = splitNeuralText(text);
+    var pedacos = splitNeuralText(text, vozDaFrase);
     if (!pedacos.length) { advanceChapterOrFinish(); return; }
     state.tocando = true;
     state.erro = state.erro || '';
@@ -892,17 +968,18 @@
       var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
       // Dois pedaços à frente: a fila serial gera enquanto o atual
       // toca, e a folga absorve variação de velocidade do motor.
-      for (var d = 1; d <= tierAparelho().prefetch; d++) {
+      var alcance = isOnlineRapida(vozDaFrase) ? 4 : tierAparelho().prefetch;
+      for (var d = 1; d <= alcance; d++) {
         if (indice + d < pedacos.length) {
           neuralBlob(cap, fra, indice + d, pedacos[indice + d], vozDaFrase)
             .catch(function () {});
         }
       }
-      if (indice + tierAparelho().prefetch >= pedacos.length && fra + 1 < ch.frases.length) {
+      if (indice + alcance >= pedacos.length && fra + 1 < ch.frases.length) {
         var proxTexto = prepared.get(cap + ':' + (fra + 1)) ||
           normalize(ch.frases[fra + 1]);
-        var proxPedacos = splitNeuralText(proxTexto);
-        for (var p = 0; p < Math.min(tierAparelho().prefetch, proxPedacos.length); p++) {
+        var proxPedacos = splitNeuralText(proxTexto, vozDaFrase);
+        for (var p = 0; p < Math.min(alcance, proxPedacos.length); p++) {
           if (/[A-Za-zÀ-ÿ0-9]/.test(proxPedacos[p])) {
             neuralBlob(cap, fra + 1, p, proxPedacos[p], vozDaFrase)
               .catch(function () {});
@@ -924,7 +1001,8 @@
       // Orçamento de silêncio curto: passou disso, outra voz
       // (Piper baixada ou navegador) assume na hora. Esperar
       // 75-130s mudo era o defeito relatado no POCO.
-      var limiteWatchdog = warmNeuralMotors[motorDaFrase] ? 25000
+      var limiteWatchdog = motorDaFrase === 'online' ? 12000
+        : warmNeuralMotors[motorDaFrase] ? 25000
         : (temOutroMotor ? 20000 : 45000);
       neuralWatchdog = setTimeout(function () {
         if (gen !== generation || !state.tocando) return;
@@ -1337,9 +1415,13 @@
       }
       // Retoma relendo a frase atual do começo (limite da Web Speech).
       unlockNeuralAudio();
-      if (state.erro && !fallbackVoiceId) {
+      if (state.erro) {
+        // Retomar tenta a voz escolhida de novo: falha transitória
+        // do servidor não aposenta a voz online na sessão.
         failedNeuralVoices = {};
         failedNeuralMotors = {};
+        fallbackVoiceId = '';
+        fallbackTemporario = false;
         autoplayBlocked = false;
       }
       consecutiveErrors = 0;
@@ -1477,6 +1559,40 @@
         vozId = baixadas[0];
       }
       var seq = ++aquecimentoSeq;
+      if (isOnlineRapida(vozId)) {
+        // Sem motor para aquecer: pré-busca os primeiros pedaços em
+        // paralelo para o cache (play vira só reproduzir arquivo).
+        if (!livro || !A.DB) return Promise.resolve(true);
+        return A.DB.getChapters(livro.id).then(function (lista) {
+          if (seq !== aquecimentoSeq || state.tocando || !lista || !lista.length) return true;
+          var livroAnterior = book; book = livro;
+          state.velocidade = clamp(Number(livro.velocidade) ||
+            Number(settings().velocidadePadrao) || 1, 0.5, 3);
+          var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
+          var cap = clamp(livro.capituloAtual || 0, 0, lista.length - 1);
+          var fra = Math.max(0, livro.fraseAtual || 0), tarefas = [], chars = 0;
+          while (cap < lista.length && tarefas.length < 12 && chars < 6000) {
+            var frases = lista[cap].frases || [];
+            while (fra < frases.length && tarefas.length < 12 && chars < 6000) {
+              var texto = normalize(frases[fra]);
+              if (texto && /[A-Za-zÀ-ÿ0-9]/.test(texto)) {
+                splitNeuralText(texto, vozId).forEach(function (pedaco, i) {
+                  if (tarefas.length < 12) {
+                    tarefas.push(neuralBlob(cap, fra, i, pedaco, vozId).catch(function () {}));
+                    chars += pedaco.length;
+                  }
+                });
+              }
+              fra++;
+            }
+            cap++; fra = 0;
+          }
+          return Promise.all(tarefas).then(function () {
+            if (!state.tocando && book === livro) book = livroAnterior;
+            return true;
+          });
+        }).catch(function () { return false; });
+      }
       var motor = A.KokoroVoices && A.KokoroVoices.isKokoro(vozId)
         ? A.KokoroVoices : A.PiperVoices;
       if (!motor || !motor.ensureVoice) return Promise.resolve(false);
@@ -1504,7 +1620,7 @@
             while (fra < frases.length && tarefas.length < 10 && chars < 1800) {
               var texto = normalize(frases[fra]);
               if (texto && /[A-Za-zÀ-ÿ0-9]/.test(texto)) {
-                var pedacos = splitNeuralText(texto);
+                var pedacos = splitNeuralText(texto, vozId);
                 for (var i = 0; i < pedacos.length &&
                      tarefas.length < 10 && chars < 1800; i++) {
                   tarefas.push({ cap: cap, fra: fra, pedaco: i,
@@ -1539,8 +1655,9 @@
       preGeracaoCancelada = false;
       var vozId = neuralVoiceId() || vozEscolhidaId();
       if (!vozCatalogoBaixada(vozId)) {
-        return Promise.reject(new Error(
-          'Baixe a voz escolhida em Vozes antes de pré-gerar o áudio.'));
+        return Promise.reject(new Error(isOnlineRapida(vozId)
+          ? 'Ligue o processamento rápido online em Vozes antes de pré-gerar.'
+          : 'Baixe a voz escolhida em Vozes antes de pré-gerar o áudio.'));
       }
       var livroAnterior = book;
       return A.DB.getChapters(livro.id).then(function (lista) {
@@ -1555,7 +1672,7 @@
           (x.c.frases || []).forEach(function (frase, f) {
             var texto = normalize(frase);
             if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return;
-            splitNeuralText(texto).forEach(function (pedaco, p) {
+            splitNeuralText(texto, vozId).forEach(function (pedaco, p) {
               tarefas.push({ cap: x.i, fra: f, pedaco: p, texto: pedaco });
             });
           });
@@ -1563,15 +1680,14 @@
         var totalChars = tarefas.reduce(function (s, t) { return s + t.texto.length; }, 0);
         var feitos = 0, indice = 0;
         book = livro; // chave do cache em memória usa o livro certo
-        function passo() {
-          if (preGeracaoCancelada) {
-            book = livroAnterior;
-            return { cancelado: true, feitos: feitos, total: totalChars };
-          }
-          if (indice >= tarefas.length) {
-            book = livroAnterior;
-            return { cancelado: false, feitos: feitos, total: totalChars,
-                     pedacos: tarefas.length };
+        // Online processa em paralelo (4 por vez): capítulo inteiro
+        // em segundos/minutos, não pedaço a pedaço. Local segue
+        // serial, que é o ritmo do motor no aparelho.
+        var vias = isOnlineRapida(vozId) ? 4 : 1;
+        var preGeracaoErro = null;
+        function via() {
+          if (preGeracaoCancelada || preGeracaoErro || indice >= tarefas.length) {
+            return Promise.resolve();
           }
           var t = tarefas[indice++];
           return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, vozId)
@@ -1580,10 +1696,21 @@
               if (onProgress) {
                 try { onProgress(feitos, totalChars); } catch (e) {}
               }
-              return passo();
+              return via();
+            }).catch(function (e) {
+              // Primeira falha para todas as vias: nada de seguir
+              // enviando o livro ao servidor em silêncio.
+              if (!preGeracaoErro) preGeracaoErro = e;
             });
         }
-        return passo();
+        var todas = [];
+        for (var v = 0; v < vias; v++) todas.push(via());
+        return Promise.all(todas).then(function () {
+          book = livroAnterior;
+          if (preGeracaoErro) throw preGeracaoErro;
+          return { cancelado: preGeracaoCancelada, feitos: feitos,
+                   total: totalChars, pedacos: tarefas.length };
+        });
       }).catch(function (e) { book = livroAnterior; throw e; });
     },
     espacoAudioCache: function () {

@@ -142,7 +142,7 @@
   }
   function definirSetting(chave, valor) {
     settings[chave] = valor;
-    if (chave === "vozOnlinePermitida") vozesCache = null; // lista muda
+    if (chave === "vozOnlinePermitida" || chave === "processamentoRapidoOnline") vozesCache = null; // lista muda
     salvarSettings();
     aplicarSettings();
   }
@@ -979,7 +979,7 @@
       "</section>" +
 
       '<section class="cartao"><h2>' + icone("download") + " Ouvir offline, sem espera</h2>" +
-      '<p class="sub">Pré-gera o áudio agora, com a voz escolhida já baixada, e guarda ' +
+      '<p class="sub">Pré-gera o áudio agora com a voz escolhida (online rápida processa em paralelo no servidor) e guarda ' +
       "neste aparelho. Depois é só tocar o arquivo: sem síntese na hora, sem engasgo, " +
       "funciona em modo avião. O áudio guardado ocupa espaço (cerca de 3 MB por minuto " +
       "de narração) — dá para apagar em Vozes quando quiser.</p>" +
@@ -1470,7 +1470,14 @@
       '<section class="cartao" aria-label="Privacidade da voz">' +
       linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
         "Envia o texto narrado ao fornecedor da voz quando a voz escolhida é online. " +
-        "Desligado, só vozes locais do aparelho são usadas.") + "</section>" +
+        "Desligado, só vozes locais do aparelho são usadas.") +
+      linhaInterruptor("processamentoRapidoOnline", "Processamento rápido online",
+        "Francisca e Antônio Rápidos: o texto da frase é processado no servidor " +
+        "(voz neural da Microsoft) e o áudio volta pronto, guardado em cache neste " +
+        "aparelho para ouvir depois sem internet — inclusive pré-busca do começo ao " +
+        "abrir/importar o livro, para o play sair na hora. Muito mais rápido que gerar no " +
+        "aparelho, inclusive no PC. Desligado (padrão), nada sai daqui; se o servidor " +
+        "falhar, a narração continua com a voz local baixada.") + "</section>" +
       '<section class="cartao" aria-label="Ritmo e tom da voz"><h2>' + icone("tune") +
       " Ritmo e tom</h2>" +
       linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
@@ -3195,6 +3202,9 @@ return html;
         linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
+        linhaInterruptor("processamentoRapidoOnline", "Processamento rápido online",
+          "Vozes Francisca/Antônio processadas no servidor, com cache do capítulo " +
+          "neste aparelho. O texto narrado vai ao servidor; desligado, nada sai daqui.") +
         '<p class="aviso">' + icone("info") +
         "O catálogo na tela de Vozes tem 14 vozes com filtro: Dora Clara é a padrão e, com Alex e as outras leves, baixa e roda no aparelho; " +
         "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma; as expressivas narram no mesmo motor da Dora e entram na seleção do player. " +
@@ -3674,6 +3684,8 @@ return html;
   function nomeVozAtualPlayer() {
     var id = idVozEfetivaPlayer();
     if (id === "navegador-padrao") return "Reserva do aparelho";
+    if (id === "online:francisca") return "Francisca Rápida";
+    if (id === "online:antonio") return "Antônio Rápido";
     var catalogo = CatalogoVozes && CatalogoVozes.CATALOGO.filter(function (v) {
       return v.id === id;
     })[0];
@@ -3900,6 +3912,30 @@ return html;
       });
     }).join("") : '<p class="aviso">' + icone("warning") + "O catálogo de vozes não carregou agora.</p>";
 
+    var onlineRapidas = vozesAparelho.filter(function (v) {
+      return v.tipo === "online-rapida";
+    });
+    var htmlOnline = onlineRapidas.map(function (v) {
+      var id = vozId(v), disponivel = v.disponivel !== false;
+      return linhaPlayer({
+        id: id, nome: vozNome(v), disponivel: disponivel,
+        selos: [["Online rápida"], [v.genero || "Português (Brasil)"]],
+        detalhe: disponivel
+          ? "Processada no servidor e guardada em cache neste aparelho: " +
+            "capítulo pré-gerado toca sem internet. Se falhar, continua com a voz local."
+          : "Ligue o processamento rápido online para usar: o texto narrado " +
+            "é enviado ao servidor e o áudio fica em cache neste aparelho.",
+        amostra: disponivel
+          ? botaoAmostra('data-amostra-online="' + esc(id) + '"', vozNome(v)) : "",
+        acao: disponivel
+          ? botaoSelecionar(id, vozNome(v), true)
+          : '<button type="button" class="btn btn-primario" data-permitir-rapido="' +
+            esc(id) + '" data-nome-voz="' + esc(vozNome(v)) + '">' +
+            icone("shield") + " Ligar e usar</button>",
+        icone: "speed"
+      });
+    }).join("");
+
     var htmlFuturas = futuras.map(function (v) {
       return linhaPlayer({
         id: vozId(v), nome: vozNome(v), disponivel: false,
@@ -3915,6 +3951,8 @@ return html;
       'a escolha vale para este livro e fica como sua voz padrão.</p></div>' +
       '<button type="button" class="btn-icone" data-fechar aria-label="Fechar lista de vozes">' +
       icone("close") + "</button></div>" +
+      '<section class="vozes-player-secao" aria-label="Processamento rápido online">' +
+      '<h3>Processamento rápido online</h3>' + htmlOnline + "</section>" +
       '<section class="vozes-player-secao" aria-label="Catálogo de vozes do Audiolivros">' +
       '<h3>Catálogo Audiolivros</h3>' + htmlCatalogo + "</section>" +
       (catalogoDisponivel() ? ""
@@ -3932,6 +3970,48 @@ return html;
       b.addEventListener("click", async function () {
         await selecionarVozPlayer(b.dataset.playerSelecionarVoz, b.dataset.nomeVoz, contexto);
         menuVozesPlayer(contexto, b.dataset.playerSelecionarVoz);
+      });
+    });
+    $$("[data-permitir-rapido]", dialogo).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        definirSetting("processamentoRapidoOnline", true);
+        vozesCache = null;
+        await selecionarVozPlayer(b.dataset.permitirRapido, b.dataset.nomeVoz, contexto);
+        toast("Processamento rápido online ligado e voz ativa. O áudio fica em cache aqui.");
+        menuVozesPlayer(contexto, b.dataset.permitirRapido);
+      });
+    });
+    $$("[data-amostra-online]", dialogo).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        if (amostraPreviaBtn === b && amostraPreviaAudio) {
+          pararAmostras();
+          b.innerHTML = icone("play_arrow") + " Ouvir amostra";
+          return;
+        }
+        if (estadoPlayer().tocando) {
+          contexto.previewPausou = true;
+          Player.pause();
+        }
+        pararAmostras();
+        var rotulo = b.innerHTML;
+        b.disabled = true;
+        b.innerHTML = icone("schedule") + " Processando…";
+        try {
+          var blob = await Voices.amostraOnline(b.dataset.amostraOnline);
+          var audio = new Audio(URL.createObjectURL(blob));
+          amostraPreviaAudio = audio; amostraPreviaBtn = b;
+          b.disabled = false;
+          b.innerHTML = icone("pause") + " Pausar amostra";
+          audio.onended = function () {
+            if (amostraPreviaBtn === b) { amostraPreviaAudio = null; amostraPreviaBtn = null; }
+            if (b.isConnected) b.innerHTML = rotulo;
+          };
+          await audio.play();
+        } catch (e) {
+          b.disabled = false;
+          if (b.isConnected) b.innerHTML = rotulo;
+          toast("A voz online não respondeu agora. A voz local continua disponível.");
+        }
       });
     });
     $$("[data-player-amostra-navegador]", dialogo).forEach(function (b) {

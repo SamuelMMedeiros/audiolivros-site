@@ -42,6 +42,7 @@
     doraPadraoAplicada: false, // migração única do padrão antigo
     doraPadraoV2Aplicada: false, // 30/12: Dora padrão mesmo sobre escolha anterior (pedido de Samuel)
     vozOnlinePermitida: false, // padrão: só voz LOCAL (texto não sai do aparelho)
+    processamentoRapidoOnline: false, // opt-in: vozes neurais online rápidas (texto vai ao servidor)
     tomVoz: 1.0,
     ritmoVoz: 1.0,
     vozesFavoritas: [],       // ids do catálogo de vozes favoritados

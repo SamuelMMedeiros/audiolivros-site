@@ -166,3 +166,19 @@ npx serve .        # ou qualquer servidor estático
 
 Abrir o `index.html` direto do disco (`file://`) limita IndexedDB e o login
 Google — prefira um servidor local.
+
+
+## Processamento rápido online (30/12/2026)
+
+Pesquisa: Google Cloud TTS (4M WaveNet/1M Neural2 grátis/mês) e Azure
+(500 mil neural/mês) exigem conta de faturamento e chave — risco de
+gasto e passo manual; Cloudflare Workers AI não tem voz pt-BR
+(Aura en/es, MeloTTS descontinuado); Hugging Face não dá crédito
+grátis confiável. Rota sem gasto nem chave: vozes neurais pt-BR do
+serviço de leitura do Microsoft Edge, via função própria
+(`netlify/functions/tts-rapido.mjs`, Francisca/Antônio), **opt-in
+desligado de fábrica** — o texto só sai do aparelho com o ajuste
+ligado e voz online escolhida. Áudio entra no cache de capítulo do
+aparelho (pré-geração em paralelo, 4 por vez) e a falha cai para a
+voz local baixada. Serviço não oficial, sem SLA: se mudar, o
+fallback local segura a leitura.
