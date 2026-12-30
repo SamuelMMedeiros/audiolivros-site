@@ -403,11 +403,16 @@
     filaSintese = resultado.catch(function () {});
     return resultado;
   }
-  function synthesizeInterno(id, text, speed) {
+  function synthesizeInterno(id, text, speed, tentouDeNovo) {
     return ensureVoice(id).then(function () {
       return chamarWorker(
         { type: 'speak', text: String(text || ''), speed: speed || 1 },
         [], 90000);
+    }).catch(function (e) {
+      if (tentouDeNovo || /cancelada|reiniciado|Baixe/i.test(
+          String((e && e.message) || ''))) throw e;
+      reset('O motor da voz foi reiniciado para tentar de novo.');
+      return synthesizeInterno(id, text, speed, true);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);
       if (!pcm.length) throw new Error('A voz neural não gerou som nesta frase.');

@@ -25,7 +25,16 @@
   var BIN_BYTES = 522240;
   var MOTOR_MB = 30; // ONNX Runtime + fonemizador, cache do jsDelivr
 
-  var BINS = ['pf_dora', 'pm_alex', 'pm_santa'];
+  var BINS_BASE = ['pf_dora', 'pm_alex', 'pm_santa'];
+  /* Estilos extras (0,5 MB cada) dos perfis expressivos: misturados
+     aos estilos pt-BR, criam timbres distintos que narram no mesmo
+     motor já baixado. Qwen/Vox originais são modelos de bilhões de
+     parâmetros (GBs) e não rodam no navegador do celular; estes
+     perfis são a versão utilizável no aparelho, sem fingir que são
+     o modelo grande. Quem já baixou o motor só busca estes arquivos
+     pequenos na primeira vez que usa uma expressiva. */
+  var BINS_EXTRAS = ['af_bella', 'af_nicole', 'am_michael', 'am_fenrir', 'am_onyx'];
+  var BINS = BINS_BASE.concat(BINS_EXTRAS);
   var CATALOGO = [
     { id: 'kokoro:dora', nome: 'Dora Clara',
       receita: [{ bin: 'pf_dora', peso: 1 }] },
@@ -36,7 +45,23 @@
     { id: 'kokoro:mistura', nome: 'Mistura Dora + Alex',
       receita: [{ bin: 'pf_dora', peso: 0.6 }, { bin: 'pm_alex', peso: 0.4 }] },
     { id: 'kokoro:dora-personalizada', nome: 'Dora Personalizada',
-      receita: [{ bin: 'pf_dora', peso: 0.85 }, { bin: 'pm_alex', peso: 0.15 }] }
+      receita: [{ bin: 'pf_dora', peso: 0.85 }, { bin: 'pm_alex', peso: 0.15 }] },
+    /* Expressivas utilizáveis no aparelho (perfis do motor leve) */
+    { id: 'qwen:sofia', nome: 'Sofia Expressiva', expressiva: true,
+      receita: [{ bin: 'pf_dora', peso: 0.62 }, { bin: 'af_bella', peso: 0.38 }],
+      velocidadePerfil: 0.97 },
+    { id: 'qwen:nicolau', nome: 'Nicolau Calmo', expressiva: true,
+      receita: [{ bin: 'pm_santa', peso: 0.62 }, { bin: 'am_michael', peso: 0.38 }],
+      velocidadePerfil: 0.92 },
+    { id: 'qwen:rafael', nome: 'Rafael Cinematográfico', expressiva: true,
+      receita: [{ bin: 'pm_santa', peso: 0.55 }, { bin: 'am_onyx', peso: 0.45 }],
+      velocidadePerfil: 0.9 },
+    { id: 'vox:marina', nome: 'Marina Expressiva', expressiva: true,
+      receita: [{ bin: 'pf_dora', peso: 0.55 }, { bin: 'af_nicole', peso: 0.45 }],
+      velocidadePerfil: 0.96 },
+    { id: 'vox:rafael', nome: 'Rafael Expressivo', expressiva: true,
+      receita: [{ bin: 'pm_alex', peso: 0.5 }, { bin: 'am_fenrir', peso: 0.5 }],
+      velocidadePerfil: 0.94 }
   ];
   var TOTAL_MB = Math.round((MODELO_BYTES + BIN_BYTES * BINS.length) / 1000000);
 
@@ -86,7 +111,7 @@
   function refresh() {
     if (!isDownloaded()) return Promise.resolve(list());
     var esperado = [['kokoro-model.onnx', MODELO_BYTES]].concat(
-      BINS.map(function (b) { return ['kokoro-' + b + '.bin', BIN_BYTES]; }));
+      BINS_BASE.map(function (b) { return ['kokoro-' + b + '.bin', BIN_BYTES]; }));
     return Promise.all(esperado.map(function (par) {
       return opfsFile(par[0]).then(function (f) {
         return !!f && f.size === par[1];
@@ -334,12 +359,44 @@
     worker = null;
   }
 
+  /* Download antigo não tinha os estilos expressivos: busca só os
+     arquivos pequenos que faltam (sem baixar o modelo de novo). */
+  function garantirBinsExtras() {
+    return opfsDir().then(function (dir) {
+      return Promise.all(BINS_EXTRAS.map(function (b) {
+        return opfsFile('kokoro-' + b + '.bin').then(function (f) {
+          return f && f.size === BIN_BYTES;
+        }).catch(function () { return false; }).then(function (ok) {
+          if (ok) return true;
+          return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES, null, null)
+            .then(function (blob) {
+              if (!blob || blob.size !== BIN_BYTES) {
+                throw new Error('O arquivo da voz expressiva veio incompleto.');
+              }
+              return dir.getFileHandle('kokoro-' + b + '.bin', { create: true })
+                .then(function (h) { return h.createWritable(); })
+                .then(function (w) {
+                  return w.write(blob).then(function () { return w.close(); });
+                });
+            });
+        });
+      }));
+    }).catch(function (e) {
+      throw new Error('Não consegui preparar as vozes expressivas agora (' +
+        String((e && e.message) || 'sem internet') +
+        '). Conecte no Wi-Fi uma vez e toque em tocar de novo.');
+    });
+  }
+
   function ensureVoice(forceWasm) {
     if (!isDownloaded()) {
       return Promise.reject(new Error(
         'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
     }
     if (carregado && !forceWasm) return Promise.resolve(true);
+    return garantirBinsExtras().then(function () { return ensureVoiceInterno(forceWasm); });
+  }
+  function ensureVoiceInterno(forceWasm) {
     var leituras = [opfsFile('kokoro-model.onnx')
       .then(function (f) { return f.arrayBuffer(); })];
     BINS.forEach(function (b) {
@@ -406,17 +463,16 @@
     function falar() {
       return chamarWorker(
         { type: 'speak', text: String(text || ''), receita: v.receita,
-          speed: speed || 1 },
+          speed: (speed || 1) * (v.velocidadePerfil || 1) },
         [], 90000);
     }
     return ensureVoice().then(falar).catch(function (e) {
-      /* WebGPU criou a sessão mas falhou ao rodar (acontece em
-         alguns Android): recria só em WASM e tenta uma vez antes
-         de qualquer fallback para a voz do navegador. */
-      if (!/inferência da voz falhou/.test(String((e && e.message) || ''))) {
-        throw e;
-      }
-      carregado = false;
+      /* Nenhuma voz baixada falha de primeira: worker novo, só
+         WASM (WebGPU Android às vezes cria a sessão e quebra na
+         inferência) e uma segunda tentativa antes de fallback. */
+      if (/cancelada|reiniciado|Baixe|preparar as vozes expressivas/i.test(
+          String((e && e.message) || ''))) throw e;
+      reset('O motor da voz foi reiniciado para tentar de novo.');
       return ensureVoice(true).then(falar);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);

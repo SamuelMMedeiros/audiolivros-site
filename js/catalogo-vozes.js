@@ -7,8 +7,9 @@
  *   js/amostras-vozes.js, chave em `amostraChave`).
  * - kokoro: leve offline no aparelho (Dora é a padrão) — um
  *   download compartilhado libera as cinco (js/tts-kokoro.js).
- * - qwen: expressiva, narração gerada em lote (o áudio do livro é
- *   preparado de uma vez), só amostra + favoritar por enquanto.
+ * - expressivas: perfis utilizáveis no motor leve do aparelho
+ *   (misturas de estilo pt-BR); narram de verdade, selecionáveis.
+ *   As amostras originais Qwen/Vox seguem como referência de timbre.
  *
  * Amostras reais (MP3 em base64) em js/amostras-novas.js, carregado
  * sob demanda ao abrir a tela de Vozes; `amostra`/`chave` são as
@@ -75,7 +76,7 @@
 
     /* ---- Qwen: expressivas, narração gerada em lote ---- */
     { id: "qwen:sofia", nome: "Sofia Expressiva", genero: "feminina",
-      tipo: "expressiva", motor: "qwen",
+      tipo: "expressiva", motor: "kokoro",
       amostra: "qwen-criada-sofia-expressiva-calma",
       perfil: "Expressiva e calorosa, com emoção na leitura.",
       extras: [
@@ -83,17 +84,17 @@
           chave: "qwen-dialogo-sofia-nicolau-dialogo" }
       ] },
     { id: "qwen:nicolau", nome: "Nicolau Calmo", genero: "masculina",
-      tipo: "expressiva", motor: "qwen",
+      tipo: "expressiva", motor: "kokoro",
       amostra: "qwen-criada-nicolau-calmo-calma",
       perfil: "Calma e profunda, boa para ouvir à noite." },
     { id: "qwen:rafael", nome: "Rafael Cinematográfico", genero: "masculina",
-      tipo: "expressiva", motor: "qwen",
+      tipo: "expressiva", motor: "kokoro",
       amostra: "qwen-criada-rafael-cinematografico-calma",
       perfil: "Presença de cinema, grave e dramática na medida." },
 
     /* ---- VoxCPM2: expressivas criadas por descrição, em lote ---- */
     { id: "vox:marina", nome: "Marina Expressiva", genero: "feminina",
-      tipo: "expressiva", motor: "vox",
+      tipo: "expressiva", motor: "kokoro",
       amostra: "marina-vox-frase-comparacao",
       perfil: "Voz quente criada por descrição, com emoção no diálogo.",
       extras: [
@@ -101,7 +102,7 @@
           chave: "marina-vox-dialogo-emocao" }
       ] },
     { id: "vox:rafael", nome: "Rafael Expressivo", genero: "masculina",
-      tipo: "expressiva", motor: "vox",
+      tipo: "expressiva", motor: "kokoro",
       amostra: "rafael-vox-frase-comparacao",
       perfil: "Voz criada por descrição, presença e emoção na leitura.",
       extras: [

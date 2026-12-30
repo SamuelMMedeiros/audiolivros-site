@@ -533,14 +533,14 @@
   }
 
   function isExpressiveId(id) {
-    return /^(qwen|vox|voicestudio-)/.test(String(id || ''));
+    return /^voicestudio-/.test(String(id || ''));
   }
   function vozEscolhidaId() {
     var s = settings();
     // A seleção atual (vozPadrao) vence a voz antiga salva no livro:
     // escolher na tela de Vozes/player vale na hora, sem o livro
     // ressuscitar a voz anterior (ex.: Faber sobre a Dora padrão).
-    // Expressiva sem motor nunca é voz de uso: volta para a Dora.
+    // Só recurso futuro sem motor volta para a Dora; expressiva narra.
     var id = s.vozPadrao || (book && book.vozId) || 'kokoro:dora';
     return isExpressiveId(id) ? 'kokoro:dora' : id;
   }
@@ -561,7 +561,9 @@
     var ids = [];
     ['piper:faber', 'piper:cadu', 'piper:jeff', 'piper:edresson',
      'kokoro:dora', 'kokoro:alex', 'kokoro:contador',
-     'kokoro:mistura', 'kokoro:dora-personalizada'].forEach(function (id) {
+     'kokoro:mistura', 'kokoro:dora-personalizada',
+     'vox:marina', 'qwen:sofia', 'qwen:nicolau', 'qwen:rafael',
+     'vox:rafael'].forEach(function (id) {
       if (vozCatalogoBaixada(id) && !failedNeuralVoices[id] &&
           !failedNeuralMotors[id.split(':')[0]]) ids.push(id);
     });

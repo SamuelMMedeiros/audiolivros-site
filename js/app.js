@@ -1435,9 +1435,8 @@
       "libera ela, Alex Narrador, Contador Grave, a mistura Dora + Alex e a Dora Personalizada. " +
       "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma (cerca de 93 MB a primeira). " +
       "Dá para apagar qualquer download quando quiser. " +
-      "As <b>expressivas</b> ainda não têm motor de narração neste aparelho, por isso " +
-      "ficaram <b>fora da lista de seleção do player</b>: aqui são só prévia para ouvir. " +
-      "Para narrar agora, use uma voz leve.</p>" +
+      "As <b>expressivas</b> (Sofia, Nicolau, Rafael, <b>Marina</b> e Rafael Expressivo) " +
+      "também narram neste aparelho, no mesmo download, e dá para selecionar no player.</p>" +
       '<div class="filtro-vozes">' +
       '<div class="busca-campo">' + icone("search") +
       '<input id="busca-voz" type="search" autocomplete="off" ' +
@@ -1601,9 +1600,8 @@
 
 
   /* -------- catálogo completo de vozes (14) com filtro --------
-     Piper e Kokoro baixam e narram no aparelho; expressivas ainda
-     não têm motor aqui, então são só prévia nesta tela e ficam
-     fora da seleção do player. Filtro puro em
+     Piper e Kokoro baixam e narram no aparelho, inclusive as
+     expressivas (perfis do motor leve). Filtro puro em
      js/catalogo-vozes.js; busca e chips combinam e ficam salvos. */
   var amostraNeuralAudio = null, amostraNeuralBtn = null;
   function pararAmostras() {
@@ -1696,7 +1694,7 @@
       (voz.id === "kokoro:dora" ? seloVoz("Padrão", "selo-uso") : "") +
       (voz.motor === "kokoro" && kokoroInfo(voz.id) && kokoroInfo(voz.id).baixada
         ? seloVoz("Baixada") : "") +
-      (voz.motor === "qwen" || voz.motor === "vox" ? seloVoz("Narração em lote") : "") +
+      (voz.tipo === "expressiva" ? seloVoz("Narra no aparelho") : "") +
       (piper && piper.baixada ? seloVoz("Baixada") : "") +
       (emUso ? seloVoz(
         (voz.motor === "piper" && piper && piper.baixada) ||
@@ -1750,7 +1748,7 @@
           ? "Já está selecionada como sua voz — falta baixar para ela narrar. "
           : "") +
           "Um download só (" + kokoro.primeiraVezMB + " MB com o motor, prefira o Wi-Fi) " +
-          "libera a Dora e as outras quatro vozes leves. Depois narra sem internet.";
+          "libera a Dora, as vozes leves e as expressivas. Depois narra sem internet.";
         acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
           esc(voz.amostra) + '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
@@ -1780,7 +1778,7 @@
         esc(extra.chave) + '" aria-label="Ouvir ' + esc(extra.rotulo) + " de " +
         esc(voz.nome) + '">' + icone("play_arrow") + " " + esc(extra.rotulo) + "</button>";
     });
-    if (voz.tipo !== "expressiva") {
+    {
       acoes += '<button type="button" class="btn btn-texto voz-favorito" data-favoritar-voz="' +
         esc(voz.id) + '" aria-pressed="' + favorita + '" aria-label="' +
         (favorita ? "Desfavoritar " : "Favoritar ") + esc(voz.nome) + '">' +
@@ -2116,9 +2114,9 @@
     if (!KokoroVoices) return;
     opcoes = opcoes || {};
     var info = kokoroInfo(vozId) || KokoroVoices.list()[0];
-    abrirDialogo('<h2 id="dialogo-titulo">Baixar a Dora e as vozes leves?</h2>' +
+    abrirDialogo('<h2 id="dialogo-titulo">Baixar as vozes do catálogo?</h2>' +
       "<p>São <b>" + info.primeiraVezMB + " MB</b> uma única vez (modelo Kokoro, " +
-      "as cinco vozes leves e o motor), guardados neste aparelho. Prefira o Wi-Fi. " +
+      "as vozes leves, as expressivas e o motor), guardados neste aparelho. Prefira o Wi-Fi. " +
       "Depois a Dora Clara — a voz padrão — e as outras narram sem internet, " +
       "e o texto dos livros não sai daqui.</p>" +
       '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Agora não</button>' +
@@ -2178,7 +2176,7 @@
       else {
         definirSetting("vozPadrao", vozId || "kokoro:dora");
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
-        toast("Vozes baixadas. A Dora Clara está ativa para narrar.");
+        toast("Vozes baixadas e ativas para narrar.");
         if (vista === "vozes") renderVozes(main);
       }
     } catch (e) {
@@ -3078,7 +3076,7 @@ return html;
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
         "O catálogo na tela de Vozes tem 14 vozes com filtro: Dora Clara é a padrão e, com Alex e as outras leves, baixa e roda no aparelho; " +
-        "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma; as expressivas são só prévia e ficam fora da seleção do player até terem motor. " +
+        "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma; as expressivas narram no mesmo motor da Dora e entram na seleção do player. " +
         "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
@@ -3539,12 +3537,11 @@ return html;
      A lista reúne, sem duplicar, as vozes reais do aparelho e o
      catálogo do Audiolivros. Só entra como selecionável quem já
      consegue narrar aqui: Kokoro/Piper baixadas ou para baixar.
-     Expressivas (Sofia/Nicolau/Rafael/Marina/Rafael) não têm motor
-     neste aparelho e ficam fora desta lista até narrarem de verdade. */
+     Expressivas entram na lista: narram no motor leve do aparelho. */
   function idVozEfetivaPlayer() {
     var l = livroTocando();
     var id = String(settings.vozPadrao || (l && l.vozId) || "kokoro:dora");
-    return /^(qwen|vox|voicestudio-)/.test(id) ? "kokoro:dora" : id;
+    return /^voicestudio-/.test(id) ? "kokoro:dora" : id;
   }
   function nomeVozAtualPlayer() {
     var id = idVozEfetivaPlayer();
@@ -3698,7 +3695,6 @@ return html;
       "Este navegador não ofereceu voz em português. As vozes baixáveis do catálogo continuam abaixo.</p>";
 
     var htmlCatalogo = CatalogoVozes ? CatalogoVozes.CATALOGO
-      .filter(function (voz) { return voz.tipo !== "expressiva"; })
       .map(function (voz) {
       var piper = catalogoPiper.filter(function (v) { return v.id === voz.id; })[0];
       var favorita = settings.vozesFavoritas.indexOf(voz.id) >= 0;
@@ -3740,7 +3736,7 @@ return html;
         } else if (kokoro && kokoro.disponivel) {
           selos.push(["Para baixar"]);
           detalhe += " Um download só (" + kokoro.primeiraVezMB + " MB, prefira o Wi-Fi) " +
-            "libera ela e as outras vozes leves.";
+            "libera ela, as vozes leves e as expressivas.";
           amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) + '"', voz.nome);
           acao = '<button type="button" class="btn btn-primario" data-player-baixar-kokoro="' +
             esc(voz.id) + '">' + icone("download") + " Baixar e usar (" +
