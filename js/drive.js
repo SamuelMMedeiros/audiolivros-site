@@ -115,7 +115,7 @@
             reject(new Error('A conexão com o Drive foi cancelada ou bloqueada.'));
           }
         });
-        tokenClient.requestAccessToken({ prompt: conectado() ? '' : 'consent' });
+        tokenClient.requestAccessToken({ prompt: 'select_account consent' });
       });
     }).then(function () {
       return api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(limit,usage)')

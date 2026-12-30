@@ -501,7 +501,6 @@
 
   /* ---------------- conta: e-mail/senha e Google ---------------- */
   var loginModo = "entrar"; // entrar | criar
-  var googleNonce = "";
   function conta() { return settings.conta || {}; }
   function entrar(contaNova) {
     settings.conta = Object.assign({}, conta(), contaNova, { logado: true });
@@ -571,93 +570,51 @@
     btn.innerHTML = avatarHtml();
     btn.setAttribute("aria-label", c.nome ? "Abrir perfil de " + c.nome : "Abrir seu perfil");
   }
-  function decodificarJwt(token) {
-    try {
-      var parte = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-      return JSON.parse(decodeURIComponent(escape(atob(parte))));
-    } catch (e) { return {}; }
-  }
-  function gerarNonce() {
-    var bytes = new Uint8Array(24);
-    if (!window.crypto || !crypto.getRandomValues) return "";
-    crypto.getRandomValues(bytes);
-    return Array.prototype.map.call(bytes, function (b) {
-      return ("0" + b.toString(16)).slice(-2);
-    }).join("");
-  }
-  function clientIdGoogle() {
-    var cfg = window.AUDIOLIVROS_CONFIG || {};
-    return String((cfg.google && cfg.google.clientId) || "").trim();
-  }
   function prepararLogin(avisoInicial) {
-    var clientId = clientIdGoogle();
     var contaAtiva = !!(Conta && Conta.ativo());
-    var aviso = $("#login-aviso"), btnTeste = $("#btn-modo-teste"), alvo = $("#google-btn");
-    alvo.innerHTML = "";
-    $("#login-form").hidden = !contaAtiva;
-    $("#login-divisor").hidden = !(contaAtiva && clientId);
+    var aviso = $("#login-aviso"), btnTeste = $("#btn-modo-teste");
+    var btnGoogle = $("#btn-google"), btnRetry = $("#btn-retry-conta");
     btnTeste.hidden = false;
-    if (!contaAtiva && !clientId) {
-      aviso.textContent = avisoInicial ||
-        "Entre com sua conta para continuar.";
+    // Nada de botão que só falha: enquanto sonda o serviço de
+    // conta, Google/e-mail ficam escondidos; se estiver pausado/
+    // fora do ar, avisa em linguagem humana e o caminho é sem conta.
+    btnGoogle.hidden = true;
+    btnGoogle.disabled = false;
+    btnRetry.hidden = true;
+    var geracao = (prepararLogin._g = (prepararLogin._g || 0) + 1);
+    var erroUrl = "";
+    try {
+      var q = new URLSearchParams(location.search);
+      var h = new URLSearchParams(location.hash.replace(/^#/, ""));
+      erroUrl = q.get("error_description") || h.get("error_description") ||
+        q.get("error") || h.get("error") || "";
+      if (erroUrl) history.replaceState(null, "", location.pathname);
+    } catch (e) {}
+    if (erroUrl && !avisoInicial) {
+      avisoInicial = "O login não foi concluído. Tente de novo ou use sem conta.";
+    }
+    $("#login-form").hidden = true;
+    $("#login-divisor").hidden = true;
+    if (!contaAtiva) {
+      aviso.textContent = avisoInicial || "";
       return;
     }
-    aviso.textContent = avisoInicial || (contaAtiva
-      ? ""
-      : "");
-    if (!clientId) return;
-    var iniciar = async function () {
-      if (!window.google || !google.accounts || !google.accounts.id) {
-        aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
+    aviso.textContent = avisoInicial || "Verificando o serviço de conta…";
+    Conta.verificarServico().then(function (ok) {
+      if ($("#tela-login").hidden || geracao !== prepararLogin._g) return;
+      if (!ok) {
+        aviso.textContent = (navigator.onLine === false
+          ? "Você está sem conexão agora. "
+          : "O serviço de conta está em manutenção agora. ") +
+          "Use sem conta: seus livros, vozes e progresso neste aparelho continuam aqui.";
+        btnRetry.hidden = false;
         return;
       }
-      googleNonce = gerarNonce();
-      // Supabase: GIS recebe o SHA-256 do nonce; o cru vai no
-      // signInWithIdToken (o servidor hasheia e compara).
-      var nonceHash = await sha256Hex(new Blob([googleNonce]));
-      google.accounts.id.initialize({
-        client_id: clientId,
-        nonce: nonceHash || googleNonce,
-        callback: async function (resp) {
-          if (contaAtiva) {
-            aviso.textContent = "Entrando com o Google…";
-            try {
-              var perfil = await Conta.entrarGoogle(resp.credential || "", googleNonce);
-              entrarComPerfil(perfil);
-              toast("Bem-vindo(a) de volta!");
-            } catch (e) {
-              aviso.textContent = e && e.message ? e.message
-                : "Não consegui entrar com o Google. Tente de novo.";
-            }
-            return;
-          }
-          var dados = decodificarJwt(resp.credential || "");
-          var expiraEm = Number(dados.exp) ? Number(dados.exp) * 1000 : 0;
-          if (!expiraEm || expiraEm <= Date.now()) {
-            aviso.textContent = "A sessão do Google já veio expirada. Tente entrar de novo.";
-            return;
-          }
-          entrar({ nome: dados.name || "", email: dados.email || "",
-            foto: fotoSegura(dados.picture) ? dados.picture : "",
-            fotoGoogle: fotoSegura(dados.picture) ? dados.picture : "",
-            teste: false, expiraEm: expiraEm, provedor: "google" });
-          toast("Bem-vindo(a) de volta!");
-        }
-      });
-      google.accounts.id.renderButton(alvo, {
-        theme: temaEfetivo() === "escuro" ? "filled_black" : "outline",
-        size: "large", shape: "pill", text: "continue_with", locale: "pt-BR", width: 320
-      });
-    };
-    if (window.google && google.accounts) { iniciar(); return; }
-    var script = document.createElement("script");
-    script.src = "https://accounts.google.com/gsi/client";
-    script.async = true; script.defer = true;
-    script.onload = iniciar;
-    script.onerror = function () {
-      aviso.textContent = "Não carregou o login do Google. Confira a conexão e recarregue.";
-    };
-    document.head.appendChild(script);
+      aviso.textContent = avisoInicial || "";
+      btnGoogle.hidden = false;
+      $("#login-form").hidden = false;
+      $("#login-divisor").hidden = false;
+    });
   }
   function definirModoLogin(modo) {
     loginModo = modo;
@@ -670,6 +627,18 @@
     $("#login-esqueci").hidden = modo !== "entrar";
   }
   function ligarLogin() {
+    $("#btn-google").addEventListener("click", async function () {
+      var aviso = $("#login-aviso"), btn = $("#btn-google");
+      btn.disabled = true;
+      aviso.textContent = "Abrindo o seletor de conta do Google…";
+      try { await Conta.entrarGoogleOAuth(); }
+      catch (e) {
+        btn.disabled = false;
+        aviso.textContent = e && e.message ? e.message
+          : "Não consegui abrir o login do Google. Tente de novo.";
+      }
+    });
+    $("#btn-retry-conta").addEventListener("click", function () { prepararLogin(); });
     $("#aba-entrar").addEventListener("click", function () { definirModoLogin("entrar"); });
     $("#aba-criar").addEventListener("click", function () { definirModoLogin("criar"); });
     $("#login-form").addEventListener("submit", async function (e) {
@@ -817,8 +786,8 @@
     if (vis.continuar) html += prateleiraHtml("continuar", "Continuar ouvindo", "play_arrow", continuar);
     if (vis.queroOuvir) html += prateleiraHtml("quero", "Quero ouvir", "bookmark", quero);
     if (vis.colecoes) {
-      Object.keys(colecoes).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); }).forEach(function (nome) {
-        html += prateleiraHtml("colecao-" + fold(nome).replace(/\W+/g, "-"), nome, "collections_bookmark", ordenar(colecoes[nome]));
+      Object.keys(colecoes).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); }).forEach(function (nome, i) {
+        html += prateleiraHtml("colecao-" + i + "-" + fold(nome).replace(/\W+/g, "-"), nome, "collections_bookmark", ordenar(colecoes[nome]));
       });
     }
     if (vis.series) {
@@ -828,7 +797,7 @@
         var daSerie = series[nome].slice().sort(function (a, b) {
           return (Number(a.numeroSerie) || 0) - (Number(b.numeroSerie) || 0);
         });
-        html += prateleiraHtml("serie-" + fold(nome).replace(/\W+/g, "-"), nome, "queue_music", daSerie);
+        html += prateleiraHtml("serie-" + (prateleiraHtml._n=(prateleiraHtml._n||0)+1) + "-" + fold(nome).replace(/\W+/g, "-"), nome, "queue_music", daSerie);
       });
     }
     if (vis.soTexto) {
@@ -863,6 +832,8 @@
     livros.forEach(function (l) { if (l.colecao && colecoes.indexOf(l.colecao) < 0) colecoes.push(l.colecao); });
     var formatos = [];
     livros.forEach(function (l) { if (l.formato && formatos.indexOf(String(l.formato).toLowerCase()) < 0) formatos.push(String(l.formato).toLowerCase()); });
+    if (busca.colecao !== "todas" && colecoes.indexOf(busca.colecao) < 0) busca.colecao = "todas";
+    if (busca.formato !== "todos" && formatos.indexOf(busca.formato) < 0) busca.formato = "todos";
     main.innerHTML =
       '<div class="cabecalho-pagina"><h1>Busca</h1><p>Procure na sua biblioteca por título, autor, série ou coleção.</p></div>' +
       '<div class="busca-campo">' + icone("search") +
@@ -2026,17 +1997,32 @@
     });
     $$("[data-kokoro-apagar]", lista).forEach(function (b) {
       b.addEventListener("click", async function () {
+        var escolha = await dialogoEscolha(
+          '<h2 id="dialogo-titulo">Apagar as vozes baixadas?</h2>' +
+          "<p>Isso apaga o pacote compartilhado inteiro (cerca de 124 MB): " +
+          "Dora, as outras vozes leves e as expressivas. Dá para baixar de novo depois.</p>" +
+          '<div class="acoes"><button type="button" class="btn btn-texto" id="apagar-voz-nao">Cancelar</button>' +
+          '<button type="button" class="btn btn-primario" id="apagar-voz-sim">Apagar</button></div>',
+          [["#apagar-voz-sim", "sim"], ["#apagar-voz-nao", "nao"]]);
+        if (escolha !== "sim") return;
         pararAmostras();
         await KokoroVoices.remove();
         catalogoKokoro = KokoroVoices.list();
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
         toast("Download das vozes Kokoro apagado deste aparelho. " +
           "Baixe de novo quando quiser ouvir a Dora.");
-        renderVozes(main);
+        if (vista === "vozes") renderVozes(main);
       });
     });
     $$("[data-neural-apagar]", lista).forEach(function (b) {
       b.addEventListener("click", async function () {
+        var escolha = await dialogoEscolha(
+          '<h2 id="dialogo-titulo">Apagar esta voz?</h2>' +
+          "<p>O download dela sai deste aparelho. Dá para baixar de novo depois.</p>" +
+          '<div class="acoes"><button type="button" class="btn btn-texto" id="apagar-voz-nao">Cancelar</button>' +
+          '<button type="button" class="btn btn-primario" id="apagar-voz-sim">Apagar</button></div>',
+          [["#apagar-voz-sim", "sim"], ["#apagar-voz-nao", "nao"]]);
+        if (escolha !== "sim") return;
         pararAmostras();
         await PiperVoices.remove(b.dataset.neuralApagar);
         if (String(settings.vozPadrao) === b.dataset.neuralApagar) {
@@ -2044,7 +2030,7 @@
         }
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
         toast("Voz apagada deste aparelho.");
-        renderVozes(main);
+        if (vista === "vozes") renderVozes(main);
       });
     });
     $$("[data-neural-amostra]", lista).forEach(function (b) {
@@ -4445,8 +4431,13 @@ return html;
     }
     var c0 = conta();
     // Conta própria: sessão restaurada pelo serviço de conta.
-    if (Conta && Conta.ativo()) {
-      var perfil = await Conta.init();
+    if (Conta && Conta.ativo() && !c0.teste) {
+      // Rede pendurada/serviço pausado não segura a abertura:
+      // 4s e segue para login/sem-conta.
+      var perfil = await Promise.race([
+        Conta.init(),
+        new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })
+      ]);
       if (perfil) {
         entrarComPerfil(perfil);
         renderMiniPlayer();

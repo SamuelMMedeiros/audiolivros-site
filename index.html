@@ -18,7 +18,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700;8..144,800&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&icon_names=add,cloud_upload,folder_open,key,lock,mail,person_add,arrow_back,auto_stories,backup,bar_chart,bedtime,bookmark,bookmark_add,bookmarks,check,chevron_left,chevron_right,close,cloud_off,collections_bookmark,contrast,dark_mode,delete,directions_car,download,edit,expand_more,filter_list,format_size,graphic_eq,headphones,info,library_books,light_mode,logout,menu_book,mic,more_vert,motion_photos_off,pause,person,play_arrow,playlist_play,queue_music,record_voice_over,replay,restart_alt,restore,schedule,search,settings,shield,skip_next,skip_previous,smartphone,sort,speed,star,storage,touch_app,tune,upload,upload_file,visibility,volume_up,warning,photo_camera,rotate_right,location_on,cake,cloud_done,zoom_in,image" rel="stylesheet">
-<link rel="stylesheet" href="css/styles.css?v=17">
+<link rel="stylesheet" href="css/styles.css?v=18">
 <!-- Conta e Drive: configuração pública em js/config-conta.js.
      Sem script inline: a CSP do site bloqueia script embutido. -->
 </head>
@@ -31,7 +31,10 @@
     <div class="logo logo-grande" aria-hidden="true"><span class="msr fill">graphic_eq</span></div>
     <h1 id="login-titulo">Audiolivros</h1>
     <p class="login-sub">Sua biblioteca pessoal, narrada do seu jeito.<br>Importe um EPUB, PDF, TXT, MD ou HTML e ouça onde estiver.</p>
-    <div id="google-btn" class="google-btn"></div>
+    <button id="btn-google" class="btn-google" type="button" hidden>
+      <span class="google-g" aria-hidden="true">G</span> Continuar com o Google
+    </button>
+    <button id="btn-retry-conta" class="btn btn-texto" type="button" hidden>Tentar de novo</button>
     <div id="login-divisor" class="login-divisor" hidden><span>ou com e-mail e senha</span></div>
     <form id="login-form" class="login-form" hidden>
       <div class="login-abas" role="tablist" aria-label="Entrar ou criar conta">
@@ -122,10 +125,10 @@
 <script src="js/tts-piper.js?v=20"></script>
 <script src="js/tts-kokoro.js?v=10"></script>
 <script src="js/player.js?v=23"></script>
-<script src="js/conta.js?v=11"></script>
-<script src="js/drive.js?v=11"></script>
+<script src="js/conta.js?v=12"></script>
+<script src="js/drive.js?v=12"></script>
 <script src="js/catalogo-vozes.js?v=17"></script>
 <script src="js/pwa.js?v=1"></script>
-<script src="js/app.js?v=26"></script>
+<script src="js/app.js?v=27"></script>
 </body>
 </html>

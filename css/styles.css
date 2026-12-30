@@ -141,7 +141,13 @@ select.select-inline{background:var(--surface-2); border:1.5px solid var(--outli
 .login-sub{color:var(--on-surface-variant); margin:0}
 .login-nota{color:var(--on-surface-variant); font-size:.86rem; margin:0}
 .login-aviso{margin:0; font-weight:600; color:var(--secondary)}
-.google-btn{min-height:48px; display:flex; justify-content:center}
+.btn-google{min-height:52px; width:100%; max-width:340px; display:flex; align-items:center;
+  justify-content:center; gap:10px; border-radius:999px; font-weight:700; font-size:1rem;
+  background:var(--surface-2); color:var(--on-surface); border:1px solid var(--outline-variant)}
+.btn-google[hidden]{display:none}
+.btn-google:active{transform:scale(.98)}
+.google-g{display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px;
+  border-radius:50%; background:var(--primary); color:var(--on-primary); font-weight:800}
 .logo{display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; border-radius:14px;
   background:linear-gradient(135deg,var(--primary),var(--secondary)); color:var(--on-primary); box-shadow:var(--sombra)}
 .logo-grande{width:76px; height:76px; border-radius:24px}
@@ -601,7 +607,7 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
   width:100%; min-width:0; min-height:48px; padding:4px 6px 4px 14px; font-weight:700;
   border:1.5px solid var(--outline-variant); border-radius:999px; background:var(--surface)}
 .voz-ativa-linha > span{min-width:0; overflow-wrap:break-word}
-.voz-ativa-linha .interruptor{width:58px; height:38px}
+.voz-ativa-linha .interruptor{width:58px; height:48px}
 .voz-ativa-linha .interruptor::after{width:24px; height:24px}
 .voz-ativa-linha .interruptor[aria-checked="true"]::after{left:calc(100% - 32px); width:26px; height:26px}
 .voz-ativa-off{opacity:.55}
@@ -631,3 +637,17 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
 
 .player-status{min-height:1.4em;margin:10px auto 0;text-align:center;font-size:.95rem;opacity:.92;max-width:34rem}
 .player-status:empty{visibility:hidden}
+
+/* auditoria 30/12: tablet, player estreito, estados login */
+.login-aviso{min-height:1.4em}
+.btn-google[disabled]{opacity:.55}
+@media (max-width:1024px){.nav-topo button{padding-inline:10px}.marca-nome{display:none}}
+@media (max-width:760px){.marca-nome{display:inline}}
+@media (max-width:400px){
+  .player-conteudo{padding-inline:12px}
+  .player-controles{gap:10px}
+  .passo-btn{width:64px;height:64px}
+  .play-gigante{width:92px;height:92px}
+  html[data-modo-carro="1"] .passo-btn{width:72px;height:72px}
+  html[data-modo-carro="1"] .play-gigante{width:108px;height:108px}
+}

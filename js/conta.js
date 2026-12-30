@@ -103,8 +103,10 @@
     if (/rate limit|too many/i.test(msg) || code === 'over_email_send_rate_limit') {
       return 'Muitas tentativas em pouco tempo. Espere alguns minutos e tente de novo.';
     }
-    if (/failed to fetch|network/i.test(msg)) {
-      return 'Sem conexão com o serviço de conta agora. Confira a internet e tente de novo.';
+    if (/failed to fetch|network|503|paused|service unavailable/i.test(msg) ||
+        code === '503') {
+      return 'O serviço de conta está em manutenção agora. ' +
+        'Use sem conta: seus livros e vozes neste aparelho continuam aqui.';
     }
     if (/invalid email/i.test(msg)) return 'Esse e-mail não parece válido.';
     return 'Não deu certo agora. Tente de novo em instantes.';
@@ -239,6 +241,42 @@
     perfil: function () { return perfilDe(user); },
     ultimoSync: function () { return lastSyncAt; },
     erroSync: function () { return lastSyncError; },
+
+    // O projeto do serviço de conta pode estar pausado (plano
+    // gratuito): sondar antes de mostrar botão que só falha.
+    verificarServico: function () {
+      if (!ativo()) return Promise.resolve(false);
+      var ctrl = ('AbortController' in window) ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
+      return fetch(CFG.supabaseUrl + '/auth/v1/health', {
+        headers: { apikey: CFG.supabasePublishableKey },
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function (r) {
+        if (timer) clearTimeout(timer);
+        return !!(r && r.ok);
+      }).catch(function () {
+        if (timer) clearTimeout(timer);
+        return false;
+      });
+    },
+
+    // Google com seletor de conta de verdade: o botão personalizado
+    // do GIS prendia na última conta (errada, no POCO). OAuth via
+    // Supabase com prompt=select_account sempre pergunta qual conta.
+    entrarGoogleOAuth: function () {
+      return loadClient().then(function (sb) {
+        return sb.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: window.location.origin + window.location.pathname,
+            queryParams: { prompt: 'select_account' }
+          }
+        });
+      }).then(function (res) {
+        if (res && res.error) throw new Error(traduzirErro(res.error));
+        return true; // navegador redireciona para o Google
+      });
+    },
 
     onChange: function (fn) {
       if (typeof fn === 'function') listeners.push(fn);
