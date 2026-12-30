@@ -402,6 +402,7 @@
     }, 1000);
   }
   var unsavedSeconds = 0;
+  var preGeracaoCancelada = false;
   /* ---- Tiers por capacidade do aparelho ----
      Nenhum aparelho fica de fora: fraco narra com a voz leve
      (Piper) e pedaços maiores/pré-geração funda; forte usa
@@ -461,8 +462,8 @@
       return c.put('/__audio/' + chave, new Response(blob))
         .then(function () { return c.keys(); })
         .then(function (keys) {
-          if (keys.length <= 240) return null;
-          return Promise.all(keys.slice(0, keys.length - 240)
+          if (keys.length <= 3000) return null;
+          return Promise.all(keys.slice(0, keys.length - 3000)
             .map(function (k) { return c.delete(k); }));
         });
     }).catch(function () {});
@@ -1438,6 +1439,85 @@
 
     unlock: function () { unlockNeuralAudio(); },
     tierAparelho: tierAparelho,
+
+    /* Pré-geração offline: sintetiza capítulo/livro inteiro agora
+       (no Wi-Fi/tomada, sem pressa) e guarda no cache de áudio.
+       Depois, ouvir é só tocar arquivo — zero síntese em tempo
+       real, zero engasgo, funciona em modo avião com a voz
+       baixada. Progresso por caractere; cancelável. */
+    cancelarPreGeracao: function () { preGeracaoCancelada = true; },
+    preGerar: function (livro, escopo, onProgress) {
+      preGeracaoCancelada = false;
+      var vozId = neuralVoiceId() || vozEscolhidaId();
+      if (!vozCatalogoBaixada(vozId)) {
+        return Promise.reject(new Error(
+          'Baixe a voz escolhida em Vozes antes de pré-gerar o áudio.'));
+      }
+      var livroAnterior = book;
+      return A.DB.getChapters(livro.id).then(function (lista) {
+        var caps = (lista || []).map(function (c, i) { return { c: c, i: i }; });
+        if (escopo === 'capitulo') {
+          var atual = livro.capituloAtual || 0;
+          caps = caps.filter(function (x) { return x.i === atual; });
+        }
+        var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
+        var tarefas = [];
+        caps.forEach(function (x) {
+          (x.c.frases || []).forEach(function (frase, f) {
+            var texto = normalize(frase);
+            if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return;
+            splitNeuralText(texto).forEach(function (pedaco, p) {
+              tarefas.push({ cap: x.i, fra: f, pedaco: p, texto: pedaco });
+            });
+          });
+        });
+        var totalChars = tarefas.reduce(function (s, t) { return s + t.texto.length; }, 0);
+        var feitos = 0, indice = 0;
+        book = livro; // chave do cache em memória usa o livro certo
+        function passo() {
+          if (preGeracaoCancelada) {
+            book = livroAnterior;
+            return { cancelado: true, feitos: feitos, total: totalChars };
+          }
+          if (indice >= tarefas.length) {
+            book = livroAnterior;
+            return { cancelado: false, feitos: feitos, total: totalChars,
+                     pedacos: tarefas.length };
+          }
+          var t = tarefas[indice++];
+          return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, vozId)
+            .then(function () {
+              feitos += t.texto.length;
+              if (onProgress) {
+                try { onProgress(feitos, totalChars); } catch (e) {}
+              }
+              return passo();
+            });
+        }
+        return passo();
+      }).catch(function (e) { book = livroAnterior; throw e; });
+    },
+    espacoAudioCache: function () {
+      if (!self.caches) return Promise.resolve({ itens: 0, bytes: 0 });
+      return caches.open(AUDIO_CACHE).then(function (c) {
+        return c.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) {
+            return c.match(k).then(function (r) { return r ? r.blob() : null; })
+              .then(function (b) { return b ? b.size : 0; })
+              .catch(function () { return 0; });
+          })).then(function (tamanhos) {
+            return { itens: keys.length,
+              bytes: tamanhos.reduce(function (s, n) { return s + n; }, 0) };
+          });
+        });
+      }).catch(function () { return { itens: 0, bytes: 0 }; });
+    },
+    limparAudioCache: function () {
+      neuralCache.clear();
+      if (!self.caches) return Promise.resolve(true);
+      return caches.delete(AUDIO_CACHE).then(function () { return true; })
+        .catch(function () { return false; });
+    },
 
     // minutos > 0: timer; -1: fim do capítulo; null/0: desliga.
     setSleep: function (minutos) {

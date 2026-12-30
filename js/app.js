@@ -991,6 +991,20 @@
           icone("upload_file") + " Anexar arquivo original</button></div>") +
       "</section>" +
 
+      '<section class="cartao"><h2>' + icone("download") + " Ouvir offline, sem espera</h2>" +
+      '<p class="sub">Pré-gera o áudio agora, com a voz escolhida já baixada, e guarda ' +
+      "neste aparelho. Depois é só tocar o arquivo: sem síntese na hora, sem engasgo, " +
+      "funciona em modo avião. O áudio guardado ocupa espaço (cerca de 3 MB por minuto " +
+      "de narração) — dá para apagar em Vozes quando quiser.</p>" +
+      '<div class="acoes-linha">' +
+      '<button type="button" class="btn btn-tonal" data-pregerar="capitulo">' +
+      icone("download") + " Pré-gerar capítulo atual</button>" +
+      '<button type="button" class="btn btn-tonal" data-pregerar="livro">' +
+      icone("download") + " Pré-gerar livro inteiro</button>" +
+      '<button type="button" class="btn btn-texto" id="btn-pregerar-cancelar" hidden>' +
+      "Cancelar</button></div>" +
+      '<p class="card-meta" id="pregerar-status" aria-live="polite"></p></section>' +
+
       '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
       (capitulos.length
         ? capitulos.map(function (c, i) {
@@ -1021,6 +1035,51 @@
     // Sem posição explícita: tocarLivro/Player respeitam o ajuste
     // "Retomar de onde parou" (retoma ou começa do início).
     $("#btn-ouvir").addEventListener("click", function () { tocarLivro(l); });
+    $$("[data-pregerar]", main).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        var escopo = b.dataset.pregerar;
+        var caps = escopo === "capitulo"
+          ? capitulos.slice(pos.capitulo, pos.capitulo + 1) : capitulos;
+        var chars = caps.reduce(function (s, c) {
+          return s + (c.frases || []).join(" ").length;
+        }, 0);
+        var mb = Math.max(1, Math.round(chars * 0.0032));
+        if (!window.confirm("Pré-gerar " +
+            (escopo === "capitulo" ? "o capítulo atual" : "o livro inteiro") +
+            " com a voz escolhida? São cerca de " + mb +
+            " MB de áudio guardados neste aparelho, e a geração leva um tempo " +
+            "(melhor na tomada). Dá para cancelar no meio.")) return;
+        var status = $("#pregerar-status", main);
+        var cancelar = $("#btn-pregerar-cancelar", main);
+        $$("[data-pregerar]", main).forEach(function (x) { x.disabled = true; });
+        if (cancelar) {
+          cancelar.hidden = false;
+          cancelar.onclick = function () {
+            if (Player && Player.cancelarPreGeracao) Player.cancelarPreGeracao();
+          };
+        }
+        try {
+          var r = await Player.preGerar(l, escopo, function (feitos, total) {
+            if (status && status.isConnected) {
+              status.textContent = "Pré-gerando áudio… " +
+                Math.round(feitos / Math.max(1, total) * 100) + "%";
+            }
+          });
+          if (status && status.isConnected) {
+            status.textContent = r.cancelado
+              ? "Pré-geração cancelada — o que já foi gerado ficou guardado."
+              : "Pronto: áudio guardado neste aparelho. Ouvir agora não espera síntese.";
+          }
+          toast(r.cancelado ? "Pré-geração cancelada." : "Áudio pré-gerado e guardado.");
+        } catch (e) {
+          if (status && status.isConnected) status.textContent = "";
+          toast(erroAmigavel(e, "Não consegui pré-gerar agora."));
+        } finally {
+          $$("[data-pregerar]", main).forEach(function (x) { x.disabled = false; });
+          if (cancelar) cancelar.hidden = true;
+        }
+      });
+    });
     $("#btn-excluir").addEventListener("click", function () { confirmarExcluir(l); });
     $("#btn-editar").addEventListener("click", function () { dialogoEditar(l); });
     var btnAnexar = $("#btn-anexar-original");
@@ -1429,6 +1488,14 @@
       linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
       linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (voz do navegador; a neural mantém o tom dela).", 0.5, 1.5, 0.05, "vezes") +
       "</section>" +
+      '<section class="cartao" aria-label="Espaço das vozes e áudios"><h2>' +
+      icone("storage") + " Espaço neste aparelho</h2>" +
+      '<p class="sub" id="espaco-vozes">Conferindo o espaço usado…</p>' +
+      '<div class="acoes-linha"><button type="button" class="btn btn-tonal" ' +
+      'id="btn-limpar-audio-cache">' + icone("delete") +
+      " Apagar áudios pré-gerados</button></div>" +
+      '<p class="sub">Apagar os áudios não apaga livros nem vozes baixadas; ' +
+      "a narração volta a gerar na hora (ou pré-gere de novo).</p></section>" +
       '<section aria-label="Catálogo de vozes"><h2 style="margin-bottom:12px">Catálogo de vozes</h2>' +
       '<p class="sub">As <b>leves offline</b> narram neste aparelho, sem o texto do livro sair daqui. ' +
       "<b>Dora Clara é a voz padrão</b>: um download só (cerca de 124 MB com o motor, prefira o Wi-Fi) " +
@@ -1492,6 +1559,41 @@
       });
     });
     ligarFiltroVozes(main);
+    (async function () {
+      var alvoEspaco = $("#espaco-vozes", main);
+      var btnLimpar = $("#btn-limpar-audio-cache", main);
+      async function mostrarEspaco() {
+        if (!alvoEspaco || !alvoEspaco.isConnected) return;
+        var partes = [];
+        if (Player && Player.espacoAudioCache) {
+          var audio = await Player.espacoAudioCache();
+          partes.push("Áudios pré-gerados: " + audio.itens + " trechos, " +
+            fmtMB(audio.bytes) + ".");
+        }
+        if (navigator.storage && navigator.storage.estimate) {
+          try {
+            var est = await navigator.storage.estimate();
+            if (est && est.usage != null) {
+              partes.push("Total do Audiolivros neste aparelho: " +
+                fmtMB(est.usage) +
+                (est.quota ? " de " + fmtMB(est.quota) + " disponíveis" : "") + ".");
+            }
+          } catch (e) {}
+        }
+        if (alvoEspaco.isConnected) {
+          alvoEspaco.textContent = partes.join(" ") ||
+            "Este navegador não conta o espaço usado.";
+        }
+      }
+      mostrarEspaco();
+      if (btnLimpar) btnLimpar.addEventListener("click", async function () {
+        if (!window.confirm("Apagar todos os áudios pré-gerados deste aparelho? " +
+            "Livros e vozes baixadas ficam.")) return;
+        if (Player && Player.limparAudioCache) await Player.limparAudioCache();
+        toast("Áudios pré-gerados apagados.");
+        mostrarEspaco();
+      });
+    })();
     carregarAmostrasNovas().catch(function () { /* clique tenta de novo e avisa */ });
     renderCatalogoVozes(main);
     var vozes = await obterVozes();
