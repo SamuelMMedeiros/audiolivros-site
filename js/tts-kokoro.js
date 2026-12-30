@@ -1,0 +1,410 @@
+/*
+ * Audiolivros — vozes Kokoro pt-BR no aparelho (Dora e companhia).
+ *
+ * Um download só libera as cinco vozes do catálogo: o modelo
+ * Kokoro-82M v1.0 ONNX quantizado (92,4 MB, Apache-2.0, revisão
+ * pinada do onnx-community) + os três arquivos de estilo pt-BR
+ * (pf_dora, pm_alex, pm_santa; 0,5 MB cada). Mistura Dora+Alex e
+ * Dora Personalizada são médias ponderadas dos estilos, geradas
+ * na hora pelo worker (js/tts-kokoro-worker.js).
+ *
+ * Tudo guardado no aparelho (OPFS) e apagável. A narração roda
+ * local: o texto do livro nunca sai daqui. Dora Clara é a voz
+ * padrão do Audiolivros; sem o download, o player pede para
+ * baixar em vez de trocar de voz em silêncio.
+ */
+(function () {
+  'use strict';
+
+  var A = (window.Audiolivros = window.Audiolivros || {});
+  var REVISAO = '1939ad2a8e416c0acfeecc08a694d14ef25f2231';
+  var HF = 'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/' +
+    REVISAO + '/';
+  var REGISTRO_KEY = 'audiolivros_kokoro';
+  var MODELO_BYTES = 92361116;
+  var BIN_BYTES = 522240;
+  var MOTOR_MB = 30; // ONNX Runtime + fonemizador, cache do jsDelivr
+
+  var BINS = ['pf_dora', 'pm_alex', 'pm_santa'];
+  var CATALOGO = [
+    { id: 'kokoro:dora', nome: 'Dora Clara',
+      receita: [{ bin: 'pf_dora', peso: 1 }] },
+    { id: 'kokoro:alex', nome: 'Alex Narrador',
+      receita: [{ bin: 'pm_alex', peso: 1 }] },
+    { id: 'kokoro:contador', nome: 'Contador Grave',
+      receita: [{ bin: 'pm_santa', peso: 1 }] },
+    { id: 'kokoro:mistura', nome: 'Mistura Dora + Alex',
+      receita: [{ bin: 'pf_dora', peso: 0.6 }, { bin: 'pm_alex', peso: 0.4 }] },
+    { id: 'kokoro:dora-personalizada', nome: 'Dora Personalizada',
+      receita: [{ bin: 'pf_dora', peso: 0.85 }, { bin: 'pm_alex', peso: 0.15 }] }
+  ];
+  var TOTAL_MB = Math.round((MODELO_BYTES + BIN_BYTES * BINS.length) / 1000000);
+
+  var worker = null;
+  var workerSeq = 0;
+  var pendentes = {};
+  var carregado = false;
+  var baixando = null; // AbortController do download compartilhado
+
+  function registro() {
+    try { return JSON.parse(localStorage.getItem(REGISTRO_KEY) || '{}'); }
+    catch (e) { return {}; }
+  }
+  function salvarRegistro(reg) {
+    try { localStorage.setItem(REGISTRO_KEY, JSON.stringify(reg)); } catch (e) {}
+  }
+  function isDownloaded() { return !!registro().baixado; }
+  function byId(id) {
+    return CATALOGO.filter(function (v) { return v.id === id; })[0] || null;
+  }
+  function isKokoro(id) { return !!byId(id); }
+  function suportado() {
+    return typeof Worker !== 'undefined' &&
+      !!(navigator.storage && navigator.storage.getDirectory);
+  }
+
+  function opfsDir() {
+    if (!navigator.storage || !navigator.storage.getDirectory) {
+      return Promise.reject(new Error(
+        'Este navegador não guarda arquivos grandes de voz (OPFS). ' +
+        'Use o Chrome/Edge atualizados para a Dora e as vozes do catálogo.'));
+    }
+    return navigator.storage.getDirectory().then(function (root) {
+      return root.getDirectoryHandle('audiolivros-vozes', { create: true });
+    });
+  }
+  function opfsFile(nome) {
+    return opfsDir().then(function (dir) {
+      return dir.getFileHandle(nome);
+    }).then(function (handle) { return handle.getFile(); });
+  }
+
+  /* Confere o registro contra o OPFS: arquivo sumido (limpeza do
+     navegador) volta a pedir download, sem fingir que está aqui. */
+  function refresh() {
+    if (!isDownloaded()) return Promise.resolve(list());
+    var esperado = [['kokoro-model.onnx', MODELO_BYTES]].concat(
+      BINS.map(function (b) { return ['kokoro-' + b + '.bin', BIN_BYTES]; }));
+    return Promise.all(esperado.map(function (par) {
+      return opfsFile(par[0]).then(function (f) {
+        return !!f && f.size === par[1];
+      }).catch(function () { return false; });
+    })).then(function (oks) {
+      if (!oks.every(Boolean)) {
+        var reg = registro();
+        delete reg.baixado;
+        salvarRegistro(reg);
+        carregado = false;
+      }
+      return list();
+    });
+  }
+
+  function info(v) {
+    var baixada = isDownloaded();
+    return {
+      id: v.id, nome: v.nome, idioma: 'pt-BR', tipo: 'neural',
+      motor: 'kokoro', local: true, online: false, disponivel: suportado(),
+      baixada: baixada, tamanhoMB: TOTAL_MB,
+      primeiraVezMB: TOTAL_MB + MOTOR_MB, licenca: 'Kokoro Apache-2.0'
+    };
+  }
+  function list() { return CATALOGO.map(info); }
+
+  function baixarArquivo(url, esperado, signal, onProgress) {
+    return fetch(url, { signal: signal }).catch(function (e) {
+      if (e && e.name === 'AbortError') throw e;
+      throw new Error('Não consegui baixar a voz agora. Confira a internet ' +
+        '(prefira o Wi-Fi) e toque em baixar de novo.');
+    }).then(function (res) {
+      if (!res.ok || !res.body) {
+        throw new Error('O download da voz falhou (' + res.status + '). Tente de novo no Wi-Fi.');
+      }
+      var reader = res.body.getReader();
+      var chunks = [];
+      var recebido = 0;
+      function passo() {
+        return reader.read().then(function (r) {
+          if (r.done) return new Blob(chunks);
+          chunks.push(r.value);
+          recebido += r.value.length;
+          if (esperado > 0 && recebido > esperado) {
+            throw new Error('O arquivo da voz veio maior que o esperado. Download interrompido.');
+          }
+          if (onProgress) onProgress(recebido, esperado);
+          return passo();
+        });
+      }
+      return passo();
+    });
+  }
+
+  /* Baixa modelo + estilos + motor com progresso e cancelamento.
+     Só grava no OPFS depois de conferir os tamanhos exatos. */
+  function download(onProgress) {
+    if (baixando) return Promise.reject(new Error('As vozes já estão baixando.'));
+    if (isDownloaded()) return Promise.resolve(list());
+    var controller = new AbortController();
+    baixando = controller;
+    var signal = controller.signal;
+    var motorUrls = [
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.js',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.wasm',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.mjs',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.mjs',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.js',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.wasm',
+      'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data'
+    ];
+    var baixarMotor = Promise.all(motorUrls.map(function (u) {
+      return fetch(u, { signal: signal }).then(function (r) {
+        if (!r.ok) throw new Error('motor');
+        // Só aquece o cache HTTP; não segura dezenas de MB na memória.
+        return r.body && r.body.cancel ? r.body.cancel() : null;
+      }).catch(function (e) {
+        if (e && e.name === 'AbortError') throw e;
+        throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
+      });
+    }));
+    var totalBytes = MODELO_BYTES + BIN_BYTES * BINS.length;
+    /* O modelo (92 MB) vai direto para o OPFS em fluxo: segurar o
+       arquivo inteiro na memória derruba a aba no celular. */
+    function baixarModeloParaOpfs() {
+      return opfsDir().then(function (dir) {
+        return dir.getFileHandle('kokoro-model.onnx', { create: true })
+          .then(function (h) { return h.createWritable(); })
+          .then(function (w) {
+            return fetch(HF + 'onnx/model_quantized.onnx', { signal: signal })
+              .then(function (res) {
+                if (!res.ok || !res.body) {
+                  throw new Error('O download da voz falhou (' + res.status +
+                    '). Tente de novo no Wi-Fi.');
+                }
+                var reader = res.body.getReader();
+                var recebido = 0;
+                function passo() {
+                  return reader.read().then(function (r) {
+                    if (r.done) return recebido;
+                    recebido += r.value.length;
+                    if (recebido > MODELO_BYTES) {
+                      throw new Error('O arquivo da voz veio maior que o esperado. Download interrompido.');
+                    }
+                    if (onProgress) onProgress(recebido, totalBytes);
+                    return w.write(r.value).then(passo);
+                  });
+                }
+                return passo();
+              })
+              .then(function (recebido) {
+                return w.close().then(function () { return recebido; });
+              })
+              .catch(function (e) {
+                return w.abort().catch(function () {}).then(function () {
+                  return dir.removeEntry('kokoro-model.onnx')
+                    .catch(function () {});
+                }).then(function () { throw e; });
+              });
+          });
+      }).catch(function (e) {
+        if (e && (e.name === 'AbortError' || /download|arquivo|maior/i.test(e.message || ''))) throw e;
+        throw new Error('Não consegui baixar a voz agora. Confira a internet ' +
+          '(prefira o Wi-Fi) e toque em baixar de novo.');
+      });
+    }
+    return Promise.all([
+      baixarModeloParaOpfs(),
+      Promise.all(BINS.map(function (b) {
+        return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES, signal, null);
+      })),
+      baixarMotor
+    ]).catch(function (e) { controller.abort(); throw e; })
+    .then(function (parts) {
+      var bins = parts[1];
+      if (parts[0] !== MODELO_BYTES ||
+          bins.some(function (b) { return b.size !== BIN_BYTES; })) {
+        throw new Error('O arquivo da voz veio incompleto. Tente baixar de novo no Wi-Fi.');
+      }
+      if (signal.aborted) throw new Error('Download cancelado.');
+      return opfsDir().then(function (dir) {
+        function gravar(nome, blob) {
+          return dir.getFileHandle(nome, { create: true }).then(function (h) {
+            return h.createWritable();
+          }).then(function (w) {
+            return w.write(blob).then(function () { return w.close(); });
+          });
+        }
+        return Promise.all(BINS.map(function (b, i) {
+          return gravar('kokoro-' + b + '.bin', bins[i]);
+        }));
+      });
+    }).then(function () {
+      salvarRegistro({ baixado: true, em: Date.now() });
+      baixando = null;
+      if (onProgress) onProgress(totalBytes, totalBytes);
+      return list();
+    }).catch(function (e) {
+      baixando = null;
+      if (e && e.name === 'AbortError') throw new Error('Download cancelado.');
+      throw e;
+    });
+  }
+
+  function cancelDownload() { if (baixando) baixando.abort(); }
+
+  function remove() {
+    cancelDownload();
+    salvarRegistro({});
+    carregado = false;
+    if (worker) chamarWorker({ type: 'release' }).catch(function () {});
+    return opfsDir().then(function (dir) {
+      var nomes = ['kokoro-model.onnx'].concat(
+        BINS.map(function (b) { return 'kokoro-' + b + '.bin'; }));
+      return Promise.all(nomes.map(function (n) {
+        return dir.removeEntry(n).catch(function () {});
+      }));
+    }).then(function () { return true; }).catch(function () { return true; });
+  }
+
+  /* ---------------- worker ---------------- */
+
+  function ensureWorker() {
+    if (worker) return worker;
+    worker = new Worker('js/tts-kokoro-worker.js?v=1');
+    worker.onmessage = function (event) {
+      var msg = event.data || {};
+      var p = pendentes[msg.id];
+      if (!p) return;
+      delete pendentes[msg.id];
+      clearTimeout(p.timer);
+      if (msg.ok) p.resolve(msg);
+      else p.reject(new Error(msg.error || 'A voz falhou.'));
+    };
+    worker.onerror = function () {
+      Object.keys(pendentes).forEach(function (k) {
+        clearTimeout(pendentes[k].timer);
+        pendentes[k].reject(new Error('O motor da voz parou.'));
+        delete pendentes[k];
+      });
+      try { worker.terminate(); } catch (e) {}
+      worker = null;
+      carregado = false;
+    };
+    return worker;
+  }
+
+  function chamarWorker(msg, transfer, timeoutMs) {
+    ensureWorker();
+    var id = ++workerSeq;
+    msg.id = id;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        Object.keys(pendentes).forEach(function (k) {
+          clearTimeout(pendentes[k].timer);
+          if (k !== String(id)) {
+            pendentes[k].reject(new Error('O motor da voz foi reiniciado.'));
+          }
+          delete pendentes[k];
+        });
+        if (worker) { try { worker.terminate(); } catch (e) {} }
+        worker = null;
+        carregado = false;
+        reject(new Error('A voz demorou demais nesta frase.'));
+      }, timeoutMs || 180000);
+      pendentes[id] = { resolve: resolve, reject: reject, timer: timer };
+      worker.postMessage(msg, transfer || []);
+    });
+  }
+
+  function ensureVoice() {
+    if (!isDownloaded()) {
+      return Promise.reject(new Error(
+        'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
+    }
+    if (carregado) return Promise.resolve(true);
+    var leituras = [opfsFile('kokoro-model.onnx')
+      .then(function (f) { return f.arrayBuffer(); })];
+    BINS.forEach(function (b) {
+      leituras.push(opfsFile('kokoro-' + b + '.bin')
+        .then(function (f) { return f.arrayBuffer(); }));
+    });
+    return Promise.all(leituras).then(function (parts) {
+      var bins = {};
+      var transfer = [parts[0]];
+      BINS.forEach(function (b, i) {
+        bins[b] = parts[i + 1];
+        transfer.push(parts[i + 1]);
+      });
+      return chamarWorker(
+        { type: 'init', model: parts[0], bins: bins }, transfer, 240000);
+    }).then(function () {
+      carregado = true;
+      return true;
+    });
+  }
+
+  function pcmParaWav(pcm, sampleRate) {
+    var buffer = new ArrayBuffer(44 + pcm.length * 2);
+    var view = new DataView(buffer);
+    function texto(offset, s) {
+      for (var i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    }
+    texto(0, 'RIFF');
+    view.setUint32(4, buffer.byteLength - 8, true);
+    texto(8, 'WAVE');
+    texto(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    texto(36, 'data');
+    view.setUint32(40, pcm.length * 2, true);
+    var offset = 44;
+    for (var i = 0; i < pcm.length; i++, offset += 2) {
+      var valor = Math.max(-1, Math.min(1, pcm[i]));
+      view.setInt16(offset, valor < 0 ? valor * 32768 : valor * 32767, true);
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  var filaSintese = Promise.resolve();
+  function synthesize(id, text, speed) {
+    var resultado = filaSintese.then(function () {
+      return synthesizeInterno(id, text, speed);
+    });
+    filaSintese = resultado.catch(function () {});
+    return resultado;
+  }
+  function synthesizeInterno(id, text, speed) {
+    var v = byId(id);
+    if (!v) return Promise.reject(new Error('Voz desconhecida.'));
+    return ensureVoice().then(function () {
+      return chamarWorker(
+        { type: 'speak', text: String(text || ''), receita: v.receita,
+          speed: speed || 1 },
+        [], 180000);
+    }).then(function (msg) {
+      var pcm = new Float32Array(msg.pcm);
+      if (!pcm.length) throw new Error('A voz não gerou som nesta frase.');
+      return pcmParaWav(pcm, msg.sampleRate || 24000);
+    });
+  }
+
+  A.KokoroVoices = {
+    list: list,
+    refresh: refresh,
+    isKokoro: isKokoro,
+    isDownloaded: isDownloaded,
+    suportado: suportado,
+    download: download,
+    cancelDownload: cancelDownload,
+    remove: remove,
+    synthesize: synthesize,
+    ensureVoice: ensureVoice,
+    totalMB: TOTAL_MB,
+    primeiraVezMB: TOTAL_MB + MOTOR_MB
+  };
+})();

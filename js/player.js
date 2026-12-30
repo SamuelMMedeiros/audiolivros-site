@@ -10,6 +10,9 @@
  *     ruim em português cansa mais que a voz do sistema;
  *   - a voz do navegador começa na hora, offline depois de carregada a
  *     página, e não custa nada.
+ * ATUALIZAÇÃO 30/12/2026: Kokoro pt-BR no aparelho (Dora Clara é a
+ * voz padrão; Alex, Contador Grave e misturas no mesmo download),
+ * motor direto ONNX + fonemização pt-BR. Piper segue como opção.
  * ATUALIZAÇÃO 22/12/2026: vozes neurais Piper pt-BR (Cadu/Faber)
  * entraram como opção baixável (js/tts-piper.js + worker): rodam no
  * aparelho, texto não sai daqui. A voz do navegador continua padrão
@@ -219,6 +222,20 @@
           });
         });
       }
+      if (A.KokoroVoices) {
+        A.KokoroVoices.list().forEach(function (v) {
+          list.push({
+            id: v.id, nome: v.nome, idioma: 'pt-BR', padrao: v.id === 'kokoro:dora',
+            local: true, online: false, disponivel: v.disponivel, tipo: 'neural',
+            motor: 'kokoro', baixada: v.baixada, tamanhoMB: v.tamanhoMB,
+            primeiraVezMB: v.primeiraVezMB, licenca: v.licenca,
+            motivo: v.baixada
+              ? 'No aparelho — o texto não sai daqui.'
+              : 'Baixe uma vez (' + v.primeiraVezMB +
+                ' MB, Wi-Fi recomendado) para ela narrar neste aparelho.'
+          });
+        });
+      }
       list.push({
         id: VOICE_CREATED_ID, nome: 'Voz criada', idioma: 'pt-BR',
         padrao: false, disponivel: false, tipo: 'futura',
@@ -284,6 +301,7 @@
       if (!synth) return false;
       if (id === VOICE_CREATED_ID || id === VOICE_CLONED_ID) return false;
       if (A.PiperVoices && A.PiperVoices.isNeural(id)) return false;
+      if (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) return false;
       var s = settings();
       var wanted = id || s.vozPadrao;
       if (previewId === wanted && (synth.speaking || synth.pending)) {
@@ -508,13 +526,44 @@
     if (now - lastSaveAt >= 5000) { lastSaveAt = now; saveProgress(); }
   }
 
-  function neuralVoiceId() {
+  function vozEscolhidaId() {
     var s = settings();
-    var id = (book && book.vozId) || s.vozPadrao;
+    return (book && book.vozId) || s.vozPadrao || 'kokoro:dora';
+  }
+  // Voz do catálogo escolhida mas ainda não baixada: o play pede o
+  // download em vez de trocar para a voz do navegador em silêncio.
+  // A voz do navegador é só fallback quando o motor do catálogo
+  // falha de verdade (neuralFallback) ou não existe neste aparelho.
+  function catalogoSemDownload() {
+    var id = vozEscolhidaId();
+    if (A.KokoroVoices && A.KokoroVoices.isKokoro(id) &&
+        A.KokoroVoices.suportado() && !A.KokoroVoices.isDownloaded()) {
+      return 'A Dora e as vozes do catálogo ainda não foram baixadas neste ' +
+        'aparelho. Toque no chip Voz no player (ou abra Vozes) e baixe uma ' +
+        'vez, de preferência no Wi-Fi.';
+    }
+    if (A.PiperVoices && A.PiperVoices.isNeural(id) &&
+        !A.PiperVoices.isDownloaded(id)) {
+      return 'A voz escolhida ainda não foi baixada neste aparelho. ' +
+        'Toque no chip Voz no player (ou abra Vozes) e baixe uma vez, ' +
+        'de preferência no Wi-Fi.';
+    }
+    return '';
+  }
+  function neuralVoiceId() {
+    var id = vozEscolhidaId();
     if (neuralFailed) return '';
     if (A.PiperVoices && A.PiperVoices.isNeural(id) &&
         A.PiperVoices.isDownloaded(id)) return id;
+    if (A.KokoroVoices && A.KokoroVoices.isKokoro(id) &&
+        A.KokoroVoices.isDownloaded()) return id;
     return '';
+  }
+  function sintetizarNeural(id, text, speed) {
+    if (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) {
+      return A.KokoroVoices.synthesize(id, text, speed);
+    }
+    return A.PiperVoices.synthesize(id, text, speed);
   }
   function neuralSpeed() {
     return clamp(state.velocidade * (Number(settings().ritmoVoz) || 1), 0.4, 3);
@@ -522,7 +571,7 @@
   function neuralBlob(cap, fra, text) {
     var key = neuralVoiceId() + ':' + (book ? book.id : '') + ':' + cap + ':' + fra + ':' + neuralSpeed().toFixed(2);
     if (!neuralCache.has(key)) {
-      var promise = A.PiperVoices.synthesize(neuralVoiceId(), text, neuralSpeed());
+      var promise = sintetizarNeural(neuralVoiceId(), text, neuralSpeed());
       // Falha não fica em cache: próxima tentativa gera de novo.
       promise.catch(function () { neuralCache.delete(key); });
       neuralCache.set(key, promise);
@@ -807,6 +856,8 @@
         return Voices.ready();
       }).then(function () {
         if (token !== playToken) return false;
+        var semDownload = catalogoSemDownload();
+        if (semDownload && !neuralVoiceId()) throw new Error(semDownload);
         if (!neuralVoiceId() &&
             !findVoice((book && book.vozId) || settings().vozPadrao)) {
           throw new Error(noVoiceMessage());

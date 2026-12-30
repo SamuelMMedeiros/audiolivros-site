@@ -1,12 +1,12 @@
-/* Audiolivros — catálogo completo de vozes (15) e filtro puro.
+/* Audiolivros — catálogo completo de vozes (14) e filtro puro.
  *
  * Três famílias, com ação honesta para cada uma (a tela decide o
  * botão a partir de `motor`):
  * - piper: leve offline, já baixa e narra neste aparelho
  *   (download/uso em js/tts-piper.js; amostra prévia em base64 em
  *   js/amostras-vozes.js, chave em `amostraChave`).
- * - kokoro: leve offline em preparação — ainda não há motor no
- *   site, então só amostra + favoritar, sem botão de baixar falso.
+ * - kokoro: leve offline no aparelho (Dora é a padrão) — um
+ *   download compartilhado libera as cinco (js/tts-kokoro.js).
  * - qwen: expressiva, narração gerada em lote (o áudio do livro é
  *   preparado de uma vez), só amostra + favoritar por enquanto.
  *
@@ -46,7 +46,7 @@
       tipo: "leve", motor: "piper", amostraChave: "edresson",
       perfil: "Direta e objetiva, sem rodeio." },
 
-    /* ---- Kokoro: leves offline em preparação (só amostra) ---- */
+    /* ---- Kokoro: leves offline no aparelho (download compartilhado) ---- */
     { id: "kokoro:dora", nome: "Dora Clara", genero: "feminina", tipo: "leve",
       motor: "kokoro", amostra: "kokoro-pf-dora",
       perfil: "Feminina clara e acolhedora, com estilos de leitura.",
@@ -71,7 +71,7 @@
     { id: "kokoro:dora-personalizada", nome: "Dora Personalizada",
       genero: "feminina", tipo: "leve", motor: "kokoro",
       amostra: "kokoro-pf-dora-personalizada",
-      perfil: "Variação personalizada da Dora, um pouco mais íntima." },
+      perfil: "Variação da Dora com um toque do Alex, um pouco mais íntima." },
 
     /* ---- Qwen: expressivas, narração gerada em lote ---- */
     { id: "qwen:sofia", nome: "Sofia Expressiva", genero: "feminina",
@@ -86,10 +86,6 @@
       tipo: "expressiva", motor: "qwen",
       amostra: "qwen-criada-nicolau-calmo-calma",
       perfil: "Calma e profunda, boa para ouvir à noite." },
-    { id: "qwen:marina", nome: "Marina Noturna", genero: "feminina",
-      tipo: "expressiva", motor: "qwen",
-      amostra: "qwen-criada-marina-noturna",
-      perfil: "Suave e noturna, clima de leitura antes de dormir." },
     { id: "qwen:rafael", nome: "Rafael Cinematográfico", genero: "masculina",
       tipo: "expressiva", motor: "qwen",
       amostra: "qwen-criada-rafael-cinematografico-calma",

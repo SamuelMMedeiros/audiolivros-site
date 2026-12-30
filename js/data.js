@@ -38,7 +38,8 @@
     retomarAoAbrir: true,
     modoCarro: false,
     // Voz
-    vozPadrao: 'navegador-padrao', // no app: 'android-tts-padrao'
+    vozPadrao: 'kokoro:dora', // Dora Clara é a voz padrão (30/12/2026)
+    doraPadraoAplicada: false, // migração única do padrão antigo
     vozOnlinePermitida: false, // padrão: só voz LOCAL (texto não sai do aparelho)
     tomVoz: 1.0,
     ritmoVoz: 1.0,
@@ -99,7 +100,19 @@
       try {
         var raw = localStorage.getItem(SETTINGS_KEY);
         if (!raw) return cloneDefaults();
-        return mergeSettings(DEFAULT_SETTINGS, JSON.parse(raw));
+        var merged = mergeSettings(DEFAULT_SETTINGS, JSON.parse(raw));
+        // Migração única (30/12/2026): quem estava na voz padrão do
+        // navegador passa para a Dora Clara, a nova voz padrão.
+        // Quem escolheu uma voz específica mantém a escolha, e
+        // trocar depois não é desfeito (a marca fica salva).
+        if (!merged.doraPadraoAplicada) {
+          merged.doraPadraoAplicada = true;
+          if (!merged.vozPadrao || merged.vozPadrao === 'navegador-padrao') {
+            merged.vozPadrao = 'kokoro:dora';
+          }
+          Settings.save(merged);
+        }
+        return merged;
       } catch (e) {
         return cloneDefaults();
       }

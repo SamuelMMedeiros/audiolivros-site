@@ -2,7 +2,7 @@
 
 Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
-antes de salvar (sempre), ouvir com a voz do navegador ou com o catálogo de 15 vozes com filtro
+antes de salvar (sempre), ouvir com a voz do navegador ou com o catálogo de 14 vozes com filtro
 (leves offline Piper/Kokoro e expressivas geradas em lote), prateleiras, busca com filtros,
 marcadores com nota, leitura acompanhada com destaque por frase,
 timer de sono, velocidade, ajustes completos, conta própria com
@@ -19,7 +19,7 @@ js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, play
 js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
 js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
 js/player.js        narração (Web Speech + neural), vozes, timer de sono
-js/catalogo-vozes.js catálogo de 15 vozes + filtro puro (busca/chips/favoritas)
+js/catalogo-vozes.js catálogo de 14 vozes + filtro puro (busca/chips/favoritas)
 js/tts-piper.js     vozes Piper (4 das 13): download sob demanda (OPFS)
 js/amostras-novas.js amostras Kokoro/expressivas (18 MP3 em base64, sob demanda)
 js/tts-worker.js    motor Piper/ONNX em Web Worker (texto não sai do aparelho)
@@ -48,19 +48,24 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
 
 ## Conta, vozes neurais e backup no Drive
 
-- **Catálogo de vozes (13, com filtro)**: busca por nome + chips
+- **Catálogo de vozes (14, com filtro)**: busca por nome + chips
   combináveis (Todas/Femininas/Masculinas/Leves offline/Expressivas/
   Baixadas/Favoritas, com contagem), filtro e favoritas salvos.
   Piper (Cadu, Faber, Jeff Leve e Edresson Direto) já baixa e narra
   no aparelho: download só quando a pessoa pede (primeira vez
   ≈ 93 MB: voz 63 MB + motor 30 MB; Wi-Fi recomendado), guardado no
   aparelho (OPFS) e apagável; a narração roda num Web Worker e o
-  texto não sai do aparelho. Kokoro (Dora Clara, Alex Narrador,
-  Contador Grave, mistura Dora + Alex e Dora Personalizada) é leve
-  em preparação para baixar no aparelho — por enquanto amostra +
-  favoritar, sem botão de baixar falso. Expressivas (Sofia, Nicolau,
-  Marina Noturna, Rafael Cinematográfico, Marina Expressiva e
-  Rafael Expressivo) são narração gerada em lote — amostra + favoritar.
+  texto não sai do aparelho. Kokoro (Dora Clara — a voz padrão —,
+  Alex Narrador, Contador Grave, mistura Dora + Alex e Dora
+  Personalizada) narra no aparelho com um download compartilhado
+  (≈ 124 MB com o motor; WebGPU quando o aparelho tem, senão WASM;
+  fonemização pt-BR eSpeak; modelo em fluxo direto para o OPFS).
+  As vozes do navegador (Google/Microsoft) só aparecem como reserva
+  quando o catálogo não roda no aparelho. Expressivas (Sofia,
+  Nicolau, Rafael Cinematográfico, Marina Expressiva e Rafael
+  Expressivo) são só amostra por enquanto — sem botão falso.
+  Marina Noturna saiu do catálogo em 30/12/2026 (sotaque fora do
+  pt-BR); volta só regenerada e aprovada.
   Amostras reais em `js/amostras-novas.js` (18 MP3 em base64,
   carregado sob demanda só ao abrir a tela de Vozes; Dora com
   estilos calma/animada/suspense e diálogo com Alex; Sofia com
@@ -137,9 +142,9 @@ login Google exige HTTPS e a origem cadastrada (abaixo).
   tipo da voz que seria realmente escolhida (sem voz utilizável, ela
   aparece como indisponível, nunca como Local). Sem voz pt-BR local e sem essa
   permissão, o site avisa e orienta instalar uma voz do aparelho.
-  As vozes Piper rodam no aparelho (download sob demanda,
-  texto não sai daqui); Kokoro em preparação e expressivas em lote
-  ainda não narram na hora — a tela diz isso sem botão falso.
+  As vozes Piper e Kokoro rodam no aparelho (download sob demanda,
+  texto não sai daqui); expressivas ainda não narram na hora — a
+  tela diz isso sem botão falso.
   Clonagem da própria voz continua futura, só
   com consentimento explícito.
 - **Serviços de terceiros** (veem IP e navegador de quem acessa, como em
