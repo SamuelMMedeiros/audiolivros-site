@@ -125,6 +125,18 @@ function phonemizeUma(text) {
   });
 }
 
+/* Backend WASM multithread importa módulo via blob:; se o navegador
+   recusar (CSP/isolamento), tenta de novo com 1 thread em vez de
+   derrubar a voz — lento é melhor que mudo. */
+function criarSessao(modelBuffer) {
+  var opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'basic' };
+  return ort.InferenceSession.create(modelBuffer, opts).catch(function (e) {
+    if (ort.env.wasm.numThreads <= 1) throw e;
+    ort.env.wasm.numThreads = 1;
+    return ort.InferenceSession.create(modelBuffer, opts);
+  });
+}
+
 function initKokoro(modelBuffer, bins, forceWasm) {
   return ensureRuntime().then(function () {
     estilos = {};
@@ -138,10 +150,7 @@ function initKokoro(modelBuffer, bins, forceWasm) {
          pode travar/gerar áudio errado; WebGPU só é rápido com fp32
          (326 MB). Com q8, o caminho certo é WASM multithread
          (Document-Isolation-Policy libera SharedArrayBuffer). */
-      return ort.InferenceSession.create(modelBuffer, {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'basic'
-      });
+      return criarSessao(modelBuffer);
     }).then(function (s) {
       session = s;
       return { sampleRate: 24000 };

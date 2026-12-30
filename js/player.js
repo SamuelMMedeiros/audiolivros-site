@@ -882,8 +882,7 @@
               if (gen !== generation || !state.tocando) return;
               autoplayBlocked = true;
               neuralFallback('O áudio de ' + nomeVozCatalogo(vozDaFrase) +
-                ' foi recusado pelo navegador (' +
-                String((e && e.name) || 'erro') + ').', '');
+                ' foi recusado pelo navegador. Toque em tocar de novo.', '');
             });
           }
           return playPromise;
@@ -892,9 +891,11 @@
           if (gen !== generation || !state.tocando) return;
           if (/cancelada|reiniciado/i.test(String((e && e.message) || ''))) return;
           state.gerando = false;
+          /* Mensagem humana: erro técnico cru (backend/blob) nunca
+             vai para a tela do Samuel. */
           neuralFallback(nomeVozCatalogo(vozDaFrase) +
-            ' falhou neste aparelho (' +
-            String((e && e.message) || 'erro') + ').', vozDaFrase, true);
+            ' não conseguiu narrar neste aparelho agora.',
+            vozDaFrase, true);
         });
     }
     tocarPedaco(0);
