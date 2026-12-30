@@ -69,6 +69,7 @@
   var workerSeq = 0;
   var pendentes = {};
   var carregado = false;
+  var binsCarregados = {};
   var geracaoMotor = 0;
   var geracaoFila = 0; // reset cancela fila antiga (prefetch/troca de voz)
   var baixando = null; // AbortController do download compartilhado
@@ -187,8 +188,9 @@
     var baixarMotor = Promise.all(motorUrls.map(function (u) {
       return fetch(u, { signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('motor');
-        // Só aquece o cache HTTP; não segura dezenas de MB na memória.
-        return r.body && r.body.cancel ? r.body.cancel() : null;
+        // Consome o corpo: cancelar não grava no cache HTTP e o
+        // motor baixava de novo dentro do primeiro play.
+        return r.arrayBuffer().then(function () { return null; });
       }).catch(function (e) {
         if (e && e.name === 'AbortError') throw e;
         throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
@@ -297,7 +299,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=3');
+    worker = new Worker('js/tts-kokoro-worker.js?v=4');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -350,6 +352,7 @@
   function reset(motivo) {
     geracaoMotor++;
     carregado = false;
+    binsCarregados = {};
     Object.keys(pendentes).forEach(function (k) {
       clearTimeout(pendentes[k].timer);
       pendentes[k].reject(new Error(motivo || 'O motor da voz foi reiniciado.'));
@@ -388,12 +391,15 @@
     });
   }
 
+  function v0(id) { return id ? byId(id) : null; }
   function ensureVoice(id) {
     if (!isDownloaded()) {
       return Promise.reject(new Error(
         'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
     }
-    if (carregado) return Promise.resolve(true);
+    if (carregado && (!v0(id) || v0(id).receita.every(function (parte) {
+      return binsCarregados[parte.bin];
+    }))) return Promise.resolve(true);
     // Bins expressivos só quando a voz pedida usa um deles: a Dora e
     // a Mistura não esperam download/conferência que não usam.
     var v = id ? byId(id) : null;
@@ -401,19 +407,37 @@
       return BINS_EXTRAS.indexOf(parte.bin) >= 0;
     });
     var preparar = precisaExtra ? garantirBinsExtras() : Promise.resolve();
-    return preparar.then(function () { return ensureVoiceInterno(); });
+    return preparar.then(function () { return ensureVoiceInterno(v); });
   }
-  function ensureVoiceInterno() {
+  function ensureVoiceInterno(v) {
+    // Só os bins da receita (Mistura usa 2, não 8).
+    var necessarios = v ? v.receita.map(function (parte) { return parte.bin; })
+      : BINS_BASE.slice();
+    if (carregado) {
+      var faltam = necessarios.filter(function (b) { return !binsCarregados[b]; });
+      if (!faltam.length) return Promise.resolve(true);
+      return Promise.all(faltam.map(function (b) {
+        return opfsFile('kokoro-' + b + '.bin')
+          .then(function (f) { return f.arrayBuffer(); });
+      })).then(function (parts) {
+        var bins = {};
+        faltam.forEach(function (b, i) { bins[b] = parts[i]; });
+        return chamarWorker({ type: 'bins', bins: bins }, parts, 30000);
+      }).then(function () {
+        faltam.forEach(function (b) { binsCarregados[b] = true; });
+        return true;
+      });
+    }
     var leituras = [opfsFile('kokoro-model.onnx')
       .then(function (f) { return f.arrayBuffer(); })];
-    BINS.forEach(function (b) {
+    necessarios.forEach(function (b) {
       leituras.push(opfsFile('kokoro-' + b + '.bin')
         .then(function (f) { return f.arrayBuffer(); }));
     });
     return Promise.all(leituras).then(function (parts) {
       var bins = {};
       var transfer = [parts[0]];
-      BINS.forEach(function (b, i) {
+      necessarios.forEach(function (b, i) {
         bins[b] = parts[i + 1];
         transfer.push(parts[i + 1]);
       });
@@ -422,6 +446,7 @@
         transfer, 60000);
     }).then(function () {
       carregado = true;
+      necessarios.forEach(function (b) { binsCarregados[b] = true; });
       return true;
     });
   }

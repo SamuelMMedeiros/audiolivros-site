@@ -141,7 +141,7 @@ function initVoice(modelBuffer, modelConfig) {
     return liberar.then(function () {
       return ort.InferenceSession.create(modelBuffer, {
         executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all'
+        graphOptimizationLevel: 'basic'
       });
     }).then(function (s) {
       session = s;

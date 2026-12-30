@@ -140,7 +140,7 @@ function initKokoro(modelBuffer, bins, forceWasm) {
          (Document-Isolation-Policy libera SharedArrayBuffer). */
       return ort.InferenceSession.create(modelBuffer, {
         executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all'
+        graphOptimizationLevel: 'basic'
       });
     }).then(function (s) {
       session = s;
@@ -241,6 +241,12 @@ self.onmessage = function (event) {
   var id = msg.id;
   queue = queue.then(function () {
     if (msg.type === 'init') return initKokoro(msg.model, msg.bins, msg.forceWasm);
+    if (msg.type === 'bins') {
+      Object.keys(msg.bins || {}).forEach(function (nome) {
+        estilos[nome] = new Float32Array(msg.bins[nome]);
+      });
+      return {};
+    }
     if (msg.type === 'speak') return synthesize(msg.text, msg.receita, msg.speed);
     if (msg.type === 'release') {
       var liberar = session && session.release

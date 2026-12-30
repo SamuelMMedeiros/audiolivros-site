@@ -279,7 +279,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=13');
+    worker = new Worker('js/tts-worker.js?v=14');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

@@ -676,6 +676,9 @@
     return A.PiperVoices.synthesize(id, text, speed);
   }
   function resetNeuralMotor(id, motivo) {
+    // Motor resetado está frio de novo: sem limpar o "warm", o
+    // próximo cold start ganhava o watchdog curto e morria em loop.
+    warmNeuralMotors[motorKey(id)] = false;
     var motor = A.KokoroVoices && A.KokoroVoices.isKokoro(id)
       ? A.KokoroVoices : A.PiperVoices;
     if (motor && motor.reset) {
@@ -1082,9 +1085,8 @@
     generation++;
     stopNeuralAudio();
     neuralCache.clear();
-    if (estavaGerando && vozAnterior) {
-      resetNeuralMotor(vozAnterior, 'Síntese cancelada.');
-    }
+    // Não resetar o motor: a sessão quente vale mais que cancelar
+    // a inferência em voo (o resultado é descartado pela geração).
     if (synth) synth.cancel();
     speakCurrent();
   }
@@ -1319,10 +1321,8 @@
       // (inclusive pré-gerada da próxima frase e a frase atual em
       // andamento), para a frase atual nascer de novo na voz nova.
       // Pausado continua pausado, mas sem áudio velho para retomar.
-      if (state.gerando) {
-        resetNeuralMotor('kokoro:dora', 'Síntese cancelada.');
-        resetNeuralMotor('piper:faber', 'Síntese cancelada.');
-      }
+      // Troca de voz não mata os workers: sessão quente preservada,
+      // resultado em voo descartado pela geração/cache limpo.
       generation++;
       stopNeuralAudio();
       if (synth) synth.cancel();
