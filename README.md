@@ -182,3 +182,15 @@ ligado e voz online escolhida. Áudio entra no cache de capítulo do
 aparelho (pré-geração em paralelo, 4 por vez) e a falha cai para a
 voz local baixada. Serviço não oficial, sem SLA: se mudar, o
 fallback local segura a leitura.
+
+## Narração expressiva no Colab (opcional, mantida)
+
+Além do processamento rápido online e das vozes locais, o fluxo Colab
+continua: no detalhe do livro, exportar capítulo/livro gera o JSON de
+tarefas (frases normalizadas); o caderno
+`~/workspace/audiolivros-colab/audiolivros-livro-colab.ipynb` gera MP3
+por frase e por capítulo com a voz expressiva original (Marina/Rafael,
+VoxCPM2 Apache-2.0, sem clonar ninguém), retomável pelo zip parcial;
+importar o pacote grava cada frase no cache de áudio e a voz expressiva
+toca offline sem síntese. Grátis, na conta Google do próprio Samuel;
+texto do livro fica na conta dele durante a geração.

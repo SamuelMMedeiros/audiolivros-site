@@ -1541,6 +1541,7 @@
   };
 
   A.Text = Text;
+  A.ZipReader = ZipReader; // pacote de áudio do Colab reusa o leitor ZIP seguro
   A.Importer = Importer;
   A.Metadata = Metadata;
 })();

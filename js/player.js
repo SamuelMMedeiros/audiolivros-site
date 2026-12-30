@@ -1087,7 +1087,14 @@
             vozDaFrase, true);
         });
     }
-    tocarPedaco(0);
+    // Pacote do Colab guarda a frase inteira: se ela está em cache,
+    // toca de uma vez, sem fatiar nem sintetizar.
+    audioCacheLer(hashTexto(vozDaFrase + '|' + neuralSpeed().toFixed(2) +
+      '|' + text)).then(function (inteira) {
+      if (gen !== generation || !state.tocando) return;
+      if (inteira && inteira.size) pedacos = [text];
+      tocarPedaco(0);
+    }).catch(function () { tocarPedaco(0); });
   }
   function neuralFallback(message, failedId, motorFailure) {
     clearNeuralWatchdog();
@@ -1712,6 +1719,61 @@
                    total: totalChars, pedacos: tarefas.length };
         });
       }).catch(function (e) { book = livroAnterior; throw e; });
+    },
+    /* ---- Pacote Colab: tarefas de texto e importação de áudio ----
+       Exporta as frases já normalizadas (o mesmo texto que o player
+       narra); o caderno gera MP3 por frase com a voz expressiva
+       original e devolve zip com manifesto. Importar grava cada MP3
+       no cache da frase inteira: selecionar a voz toca do cache,
+       offline, sem síntese. */
+    exportarTarefasColab: function (livro, escopo, vozId) {
+      return A.DB.getChapters(livro.id).then(function (lista) {
+        var normalize = A.Text ? A.Text.normalizeForSpeech
+          : function (t) { return t; };
+        var atual = livro.capituloAtual || 0;
+        var tarefas = [];
+        (lista || []).forEach(function (c, ci) {
+          if (escopo === 'capitulo' && ci !== atual) return;
+          (c.frases || []).forEach(function (frase, fi) {
+            var texto = normalize(frase);
+            if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return;
+            tarefas.push({ capitulo: ci, capituloTitulo: c.titulo || '',
+              frase: fi, texto: texto });
+          });
+        });
+        return { formato: 'audiolivros-colab-tarefas-v1',
+          livro: livro.titulo || '', autor: livro.autor || '',
+          vozId: vozId, velocidade: 1, tarefas: tarefas };
+      });
+    },
+    importarPacoteColab: function (manifesto, lerArquivo, onProgress) {
+      var itens = (manifesto && manifesto.itens) || [];
+      var vozId = manifesto && manifesto.vozId;
+      if (!vozId || !itens.length) {
+        return Promise.reject(new Error('Pacote sem manifesto válido.'));
+      }
+      var velocidade = Number(manifesto.velocidade) || 1;
+      var feitos = 0;
+      function passo(i) {
+        if (i >= itens.length) return Promise.resolve(feitos);
+        var item = itens[i];
+        return lerArquivo(item.arquivo).then(function (bytes) {
+          if (bytes && bytes.length && item.texto) {
+            var chave = hashTexto(vozId + '|' +
+              velocidade.toFixed(2) + '|' + item.texto);
+            audioCacheGravar(chave,
+              new Blob([bytes], { type: 'audio/mpeg' }));
+            feitos++;
+          }
+          if (onProgress) {
+            try { onProgress(i + 1, itens.length); } catch (e) {}
+          }
+          return passo(i + 1);
+        });
+      }
+      return passo(0).then(function () {
+        return { importados: feitos, total: itens.length, vozId: vozId };
+      });
     },
     espacoAudioCache: function () {
       if (!self.caches) return Promise.resolve({ itens: 0, bytes: 0 });

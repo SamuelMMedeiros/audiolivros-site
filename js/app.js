@@ -992,6 +992,25 @@
       "Cancelar</button></div>" +
       '<p class="card-meta" id="pregerar-status" aria-live="polite"></p></section>' +
 
+      '<section class="cartao"><h2>' + icone("auto_stories") +
+      " Narração expressiva no Colab (opcional)</h2>" +
+      '<p class="sub">Para a voz expressiva original (Marina/Rafael) narrar este ' +
+      "livro inteiro: exporte as tarefas, rode o caderno gratuito do Colab na sua " +
+      "conta Google e importe o pacote de áudio de volta. O áudio entra no cache " +
+      "deste aparelho e toca offline, sem processar nada na hora. Capítulo leva " +
+      "minutos no Colab; livro inteiro, em sessões.</p>" +
+      '<label class="campo">Voz expressiva<select id="colab-voz">' +
+      '<option value="vox:marina">Marina Expressiva</option>' +
+      '<option value="vox:rafael">Rafael Expressivo</option></select></label>' +
+      '<div class="acoes-linha">' +
+      '<button type="button" class="btn btn-tonal" data-colab-exportar="capitulo">' +
+      icone("download") + " Exportar capítulo p/ Colab</button>" +
+      '<button type="button" class="btn btn-tonal" data-colab-exportar="livro">' +
+      icone("download") + " Exportar livro p/ Colab</button>" +
+      '<button type="button" class="btn btn-primario" id="btn-colab-importar">' +
+      icone("upload_file") + " Importar pacote de áudio</button></div>" +
+      '<p class="card-meta" id="colab-status" aria-live="polite"></p></section>' +
+
       '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
       (capitulos.length
         ? capitulos.map(function (c, i) {
@@ -1066,6 +1085,26 @@
           if (cancelar) cancelar.hidden = true;
         }
       });
+    });
+    $$("[data-colab-exportar]", main).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        try {
+          var voz = ($("#colab-voz", main) || {}).value || "vox:marina";
+          var pacote = await Player.exportarTarefasColab(l, b.dataset.colabExportar, voz);
+          var blob = new Blob([JSON.stringify(pacote)], { type: "application/json" });
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "audiolivros-colab-" +
+            (b.dataset.colabExportar === "livro" ? "livro" : "capitulo") + ".json";
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+          toast(pacote.tarefas.length + " frases exportadas. Rode o caderno do Colab e importe o pacote de volta.");
+        } catch (e) { toast(erroAmigavel(e, "Não consegui exportar agora.")); }
+      });
+    });
+    var btnColabImportar = $("#btn-colab-importar", main);
+    if (btnColabImportar) btnColabImportar.addEventListener("click", function () {
+      $("#input-pacote-colab").click();
     });
     $("#btn-excluir").addEventListener("click", function () { confirmarExcluir(l); });
     $("#btn-editar").addEventListener("click", function () { dialogoEditar(l); });
@@ -4401,6 +4440,29 @@ return html;
       var f = e.target.files && e.target.files[0];
       e.target.value = "";
       if (f) importarBackup(f);
+    });
+    $("#input-pacote-colab").addEventListener("change", async function (e) {
+      var arquivo = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!arquivo) return;
+      try {
+        var zip = new A.ZipReader(await arquivo.arrayBuffer());
+        var manifestoTxt = await zip.readText("manifesto.json", 32 * 1024 * 1024);
+        if (!manifestoTxt) throw new Error("O pacote não tem manifesto.json.");
+        var manifesto = JSON.parse(manifestoTxt);
+        var r = await Player.importarPacoteColab(manifesto, function (nome) {
+          return zip.read(nome, 16 * 1024 * 1024);
+        }, function (feitos, total) {
+          var st = $("#colab-status");
+          if (st) st.textContent = "Importando áudio… " + feitos + "/" + total;
+        });
+        toast(r.importados + " frases importadas para o cache. Selecione a voz expressiva no player e ouça offline.");
+        var st2 = $("#colab-status");
+        if (st2) st2.textContent = "Pacote importado: " + r.importados +
+          " frases no cache deste aparelho.";
+      } catch (err) {
+        toast(erroAmigavel(err, "Não consegui importar esse pacote."));
+      }
     });
     $("#input-original").addEventListener("change", async function (e) {
       var f = e.target.files && e.target.files[0];
