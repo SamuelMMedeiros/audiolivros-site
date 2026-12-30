@@ -1707,7 +1707,9 @@
         : "Download de " + piper.primeiraVezMB + " MB, uma vez só") +
         " · " + piper.licenca;
       acoes = piper.baixada
-        ? '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(voz.id) + '">' +
+        ? '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
+          '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") +
+          '" data-aquecer-voz="' + esc(voz.id) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
           '<span class="voz-ativa-linha"><span>' + (emUso ? "Voz ativa" : "Usar esta voz") + "</span>" +
           '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
@@ -1735,7 +1737,9 @@
       if (kokoro && kokoro.baixada) {
         detalhe = "Baixada neste aparelho, narra sem internet e o texto não sai daqui." +
           (voz.id === "kokoro:dora" ? " É a voz padrão do Audiolivros." : "");
-        acoes = '<button type="button" class="btn btn-tonal" data-neural-amostra="' + esc(voz.id) + '">' +
+        acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
+          esc(voz.amostra) + '" data-aquecer-voz="' + esc(voz.id) +
+          '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
           '<span class="voz-ativa-linha"><span>' + (emUso ? "Voz ativa" : "Usar esta voz") + "</span>" +
           '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
@@ -1988,6 +1992,15 @@
     desbloquearAudioAmostra();
     if (Player && Player.state && Player.state.tocando) Player.pause();
     if (window.speechSynthesis) speechSynthesis.cancel();
+    /* Amostra é o MP3 pronto (instantâneo, como antes); o motor da
+       voz baixada aquece em segundo plano, sem segurar o clique —
+       sintetizar a amostra ao vivo era a lentidão relatada. */
+    if (btn.dataset.aquecerVoz) {
+      var motorAquecer = KokoroVoices && KokoroVoices.isKokoro(btn.dataset.aquecerVoz)
+        ? KokoroVoices : PiperVoices;
+      if (motorAquecer && motorAquecer.ensureVoice)
+        motorAquecer.ensureVoice(btn.dataset.aquecerVoz).catch(function () {});
+    }
     var pedido = ++amostraPedido;
     amostraPreviaBtn = btn;
     var chaveNova = btn.dataset.amostraNova || "";
@@ -3719,7 +3732,9 @@ return html;
           ? " Baixada neste aparelho; narra sem internet e o texto não sai daqui."
           : " Baixe uma vez (" + piper.primeiraVezMB + " MB, prefira o Wi-Fi) para ela narrar neste aparelho.";
         amostra = piper.baixada
-          ? botaoAmostra('data-neural-amostra="' + esc(voz.id) + '"', voz.nome)
+          ? botaoAmostra('data-neural-previa="' + esc(voz.id) +
+              '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") +
+              '" data-aquecer-voz="' + esc(voz.id) + '"', voz.nome)
           : botaoAmostra('data-neural-previa="' + esc(voz.id) +
               '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '"', voz.nome);
         acao = piper.baixada
@@ -3738,7 +3753,8 @@ return html;
           disponivel = true;
           selos.push(["Baixada"]);
           detalhe += " Baixada neste aparelho; narra sem internet.";
-          amostra = botaoAmostra('data-neural-amostra="' + esc(voz.id) + '"', voz.nome);
+          amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) +
+            '" data-aquecer-voz="' + esc(voz.id) + '"', voz.nome);
           acao = botaoSelecionar(voz.id, voz.nome, true);
         } else if (kokoro && kokoro.disponivel) {
           selos.push(["Para baixar"]);

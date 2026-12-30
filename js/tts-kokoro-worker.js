@@ -51,7 +51,7 @@ function ensureRuntime() {
     ort = self.ort;
     if (!ort) throw new Error('motor de voz não carregou');
     ort.env.wasm.numThreads = self.crossOriginIsolated
-      ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+      ? Math.min(2, navigator.hardwareConcurrency || 1) : 1;
     ort.env.wasm.proxy = false;
     ort.env.wasm.wasmPaths = ORT_BASE;
   }
@@ -95,7 +95,7 @@ function phonemize(text) {
   });
 }
 function phonemizeUma(text) {
-  var preparar = (!phonModule || phonCalls >= 24)
+  var preparar = (!phonModule || phonCalls >= 120)
     ? newPhonemizer() : Promise.resolve(phonModule);
   return preparar.then(function (mod) {
     phonCalls++;

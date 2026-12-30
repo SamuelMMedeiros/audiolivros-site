@@ -453,7 +453,7 @@
       var ch = chapters[c];
       if (!ch) continue;
       var inicio = c === state.capitulo ? state.frase : 0;
-      var fim = Math.min(ch.frases.length, inicio + 120);
+      var fim = Math.min(ch.frases.length, inicio + 40);
       for (var f = inicio; f < fim; f++) {
         var key = c + ':' + f;
         if (!prepared.has(key)) prepared.set(key, normalize(ch.frases[f]));
@@ -624,9 +624,16 @@
           state.erro = msgFrio;
           if (onError) { try { onError(msgFrio); } catch (e) {} }
           if (A.KokoroVoices.ensureVoice) {
-            A.KokoroVoices.ensureVoice(id).then(function () {
-              warmNeuralMotors.kokoro = true;
-            }).catch(function () {});
+            /* Aquecer já competia por CPU com a Piper que acabou de
+               começar (carregar 92 MB + criar sessão = engasgo nos
+               primeiros pedaços). Espera a Piper firmar o ritmo. */
+            var idAquecer = id;
+            setTimeout(function () {
+              if (!state.tocando) return;
+              A.KokoroVoices.ensureVoice(idAquecer).then(function () {
+                warmNeuralMotors.kokoro = true;
+              }).catch(function () {});
+            }, 6000);
           }
           return;
         }
@@ -696,7 +703,7 @@
       // Falha não fica em cache: próxima tentativa gera de novo.
       promise.catch(function () { neuralCache.delete(key); });
       neuralCache.set(key, promise);
-      if (neuralCache.size > 8) {
+      if (neuralCache.size > 16) {
         var primeira = neuralCache.keys().next().value;
         if (primeira !== key) neuralCache.delete(primeira);
       }
@@ -758,17 +765,20 @@
     if (!limpo) return [];
     var pedacos = [];
     var resto = limpo;
-    // Primeiro pedaço curto (~70): o primeiro som sai rápido mesmo
-    // com o motor lento; os seguintes (~130) mantêm o ritmo.
-    while (resto.length > (pedacos.length ? 130 : 70)) {
-      var limite = pedacos.length ? 130 : 70;
+    // Primeiro pedaço curto (~80): o primeiro som sai rápido mesmo
+    // com o motor lento. Os seguintes são maiores (~240): cada
+    // chamada de síntese paga fonemização+inferência, e pedaço
+    // pequeno demais fazia a geração perder para a reprodução
+    // (engasgo entre pedaços). 240 chars ≈ 15s de áudio por vez.
+    while (resto.length > (pedacos.length ? 240 : 80)) {
+      var limite = pedacos.length ? 240 : 80;
       var corte = -1;
       ['. ', '! ', '? ', '; ', ', '].forEach(function (sep) {
         var i = resto.lastIndexOf(sep, limite);
         if (i > corte) corte = i + sep.length - 1;
       });
-      if (corte < 35) corte = resto.lastIndexOf(' ', limite);
-      if (corte < 35) corte = limite;
+      if (corte < 40) corte = resto.lastIndexOf(' ', limite);
+      if (corte < 40) corte = limite;
       pedacos.push(resto.slice(0, corte + 1).trim());
       resto = resto.slice(corte + 1).trim();
     }
@@ -794,16 +804,23 @@
       // do motor é serial e pré-gerar antes fazia a frase atual
       // esperar atrás da próxima (mudo por minutos).
       var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
-      if (indice + 1 < pedacos.length) {
-        neuralBlob(cap, fra, indice + 1, pedacos[indice + 1], vozDaFrase)
-          .catch(function () {});
-      } else if (fra + 1 < ch.frases.length) {
+      // Dois pedaços à frente: a fila serial gera enquanto o atual
+      // toca, e a folga absorve variação de velocidade do motor.
+      for (var d = 1; d <= 2; d++) {
+        if (indice + d < pedacos.length) {
+          neuralBlob(cap, fra, indice + d, pedacos[indice + d], vozDaFrase)
+            .catch(function () {});
+        }
+      }
+      if (indice + 2 >= pedacos.length && fra + 1 < ch.frases.length) {
         var proxTexto = prepared.get(cap + ':' + (fra + 1)) ||
           normalize(ch.frases[fra + 1]);
         var proxPedacos = splitNeuralText(proxTexto);
-        if (proxPedacos.length && /[A-Za-zÀ-ÿ0-9]/.test(proxPedacos[0])) {
-          neuralBlob(cap, fra + 1, 0, proxPedacos[0], vozDaFrase)
-            .catch(function () {});
+        for (var p = 0; p < Math.min(2, proxPedacos.length); p++) {
+          if (/[A-Za-zÀ-ÿ0-9]/.test(proxPedacos[p])) {
+            neuralBlob(cap, fra + 1, p, proxPedacos[p], vozDaFrase)
+              .catch(function () {});
+          }
         }
       }
     }
