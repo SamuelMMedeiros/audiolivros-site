@@ -2773,6 +2773,16 @@ return html;
     });
   }
 
+  function renderPwaAjustes(){
+    var el=$("#pwa-ajustes"); if(!el||!window.AudiolivrosPWA)return;
+    if(AudiolivrosPWA.installed()){el.innerHTML='<p class="sub">Aplicativo instalado neste aparelho. Ele abre e ouve os livros já importados mesmo sem internet.</p>';return;}
+    var ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+    el.innerHTML='<p class="sub">Instale para abrir pela tela inicial e ouvir os livros já importados mesmo sem internet.</p>'+
+      (AudiolivrosPWA.canInstall()?'<div class="acoes-linha"><button type="button" class="btn btn-primario" id="btn-instalar-pwa">'+icone("smartphone")+' Instalar o Audiolivros</button></div>'
+      :ios?'<p class="aviso">'+icone("info")+'No iPhone/iPad: toque em Compartilhar e depois em “Adicionar à Tela de Início”.</p>'
+      :'<p class="aviso">'+icone("info")+'Se o botão de instalar não aparecer, abra o menu do navegador e escolha “Instalar aplicativo” ou “Adicionar à tela inicial”.</p>');
+    var b=$("#btn-instalar-pwa"); if(b)b.addEventListener("click",async function(){await AudiolivrosPWA.install();renderPwaAjustes();});
+  }
   async function renderAjustes(main) {
     var c = conta();
     var totalMarcadores = 0;
@@ -2871,6 +2881,9 @@ return html;
         '<button type="button" class="btn btn-tonal" id="btn-exportar">' + icone("download") + " Exportar backup</button>" +
         '<button type="button" class="btn btn-tonal" id="btn-importar-backup">' + icone("restore") + " Importar backup</button></div>") +
 
+      secaoAjustes("Aplicativo", "smartphone",
+        '<div id="pwa-ajustes"></div>') +
+
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
         "Importe EPUB/PDF, confirme capa e dados antes de salvar e ouça com a voz do navegador " +
@@ -2912,6 +2925,8 @@ return html;
       });
     });
     ligarDriveAjustes(main);
+    renderPwaAjustes();
+    if(window.AudiolivrosPWA&&!window.__pwaListener){window.__pwaListener=1;AudiolivrosPWA.onChange(renderPwaAjustes);}
     $("#btn-exportar").addEventListener("click", exportarBackup);
     $("#btn-importar-backup").addEventListener("click", function () { $("#input-backup").click(); });
     obterVozes().then(function (vozes) {
