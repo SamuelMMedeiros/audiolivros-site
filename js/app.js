@@ -1415,7 +1415,7 @@
   function vozNome(v) { return v.nome || v.name || "Voz do navegador"; }
   async function renderVozes(main) {
     main.innerHTML =
-      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>15 vozes para ouvir e comparar: ' +
+      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>14 vozes para ouvir e comparar: ' +
       "use o filtro para achar a sua, ouça a amostra de cada uma e favorite as que mais gostar.</p></div>" +
       '<p class="aviso">' + icone("shield") +
       "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
@@ -1697,7 +1697,10 @@
         ? seloVoz("Baixada") : "") +
       (voz.motor === "qwen" || voz.motor === "vox" ? seloVoz("Narração em lote") : "") +
       (piper && piper.baixada ? seloVoz("Baixada") : "") +
-      (emUso ? seloVoz("Ativa", "selo-uso") : "");
+      (emUso ? seloVoz(
+        (voz.motor === "piper" && piper && piper.baixada) ||
+        (voz.motor === "kokoro" && kokoroInfo(voz.id) && kokoroInfo(voz.id).baixada)
+          ? "Ativa" : "Ativa — falta baixar", "selo-uso") : "");
     var detalhe, acoes = "";
     if (voz.motor === "piper" && piper) {
       detalhe = (piper.baixada
@@ -1718,9 +1721,11 @@
           icone("play_arrow") + " Ouvir amostra</button>" +
           '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(voz.id) + '">' +
           icone("download") + " Baixar voz (" + piper.primeiraVezMB + " MB)</button>" +
-          '<span class="voz-ativa-linha voz-ativa-off"><span>Baixe para ativar</span>' +
-          '<button type="button" class="interruptor" role="switch" aria-checked="false" disabled ' +
-          'aria-label="Baixe a voz ' + esc(voz.nome) + ' para poder ativar"></button></span>';
+          '<span class="voz-ativa-linha"><span>' +
+          (emUso ? "Ativa — falta baixar" : "Usar esta voz") + "</span>" +
+          '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
+          '" aria-label="Usar a voz ' + esc(voz.nome) + ' na narração (seleciona e baixa)" ' +
+          'data-neural-selecionar-baixar="' + esc(voz.id) + '"></button></span>';
     } else if (voz.motor === "piper") {
       detalhe = "Voz leve offline que não carregou neste navegador agora.";
       acoes = '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
@@ -1740,13 +1745,21 @@
           '<button type="button" class="btn btn-texto" data-kokoro-apagar="' + esc(voz.id) + '">' +
           icone("delete") + " Apagar download</button>";
       } else if (kokoro && kokoro.disponivel) {
-        detalhe = "Um download só (" + kokoro.primeiraVezMB + " MB com o motor, prefira o Wi-Fi) " +
+        detalhe = (emUso
+          ? "Já está selecionada como sua voz — falta baixar para ela narrar. "
+          : "") +
+          "Um download só (" + kokoro.primeiraVezMB + " MB com o motor, prefira o Wi-Fi) " +
           "libera a Dora e as outras quatro vozes leves. Depois narra sem internet.";
         acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
           esc(voz.amostra) + '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
           '<button type="button" class="btn btn-primario" data-kokoro-baixar="' + esc(voz.id) + '">' +
-          icone("download") + " Baixar e usar (" + kokoro.primeiraVezMB + " MB)</button>";
+          icone("download") + " Baixar e usar (" + kokoro.primeiraVezMB + " MB)</button>" +
+          '<span class="voz-ativa-linha"><span>' +
+          (emUso ? "Ativa — falta baixar" : "Usar esta voz") + "</span>" +
+          '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
+          '" aria-label="Usar a voz ' + esc(voz.nome) + ' na narração (seleciona e baixa)" ' +
+          'data-neural-selecionar-baixar="' + esc(voz.id) + '"></button></span>';
       } else {
         detalhe = "Este navegador não guarda o motor das vozes do catálogo. " +
           "Use o Chrome/Edge atualizados para baixar a Dora.";
@@ -1850,6 +1863,11 @@
           definirSetting("vozPadrao", b.dataset.neuralUsar);
           toast("Voz ativa para a narração.");
         }
+        var livroAtual = livroTocando();
+        if (livroAtual) {
+          livroAtual.vozId = settings.vozPadrao;
+          DB.putBook(livroAtual).catch(function () {});
+        }
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
         renderVozes(main);
       });
@@ -1857,6 +1875,25 @@
     $$("[data-kokoro-baixar]", lista).forEach(function (b) {
       b.addEventListener("click", function () {
         confirmarDownloadKokoro(main, b.dataset.kokoroBaixar);
+      });
+    });
+    $$("[data-neural-selecionar-baixar]", lista).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.dataset.neuralSelecionarBaixar;
+        var voz = CatalogoVozes.CATALOGO.filter(function (v) { return v.id === id; })[0];
+        // Seleciona já (padrão + livro atual), mesmo antes do
+        // download: a escolha fica visível como "Ativa — falta
+        // baixar" e o download é o passo seguinte, não um cadeado.
+        definirSetting("vozPadrao", id);
+        var l = livroTocando();
+        if (l) { l.vozId = id; DB.putBook(l).catch(function () {}); }
+        var chip = $("#player-voz-nome");
+        if (chip) chip.textContent = "Voz · " + nomeVozAtualPlayer();
+        toast((voz ? voz.nome : "Voz") + " selecionada. Falta baixar para narrar.");
+        if (voz && voz.motor === "kokoro") confirmarDownloadKokoro(main, id);
+        else confirmarDownloadVoz(main, (catalogoPiper || []).filter(function (v) {
+          return v.id === id;
+        })[0]);
       });
     });
     $$("[data-kokoro-apagar]", lista).forEach(function (b) {
@@ -3034,8 +3071,8 @@ return html;
           "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
           "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
         '<p class="aviso">' + icone("info") +
-        "O catálogo na tela de Vozes tem 15 vozes com filtro: Cadu, Faber, Jeff Leve e Edresson Direto já baixam e rodam no aparelho; " +
-        "Dora, Alex e as outras leves estão em preparação para baixar; as expressivas têm narração gerada em lote. " +
+        "O catálogo na tela de Vozes tem 14 vozes com filtro: Dora Clara é a padrão e, com Alex e as outras leves, baixa e roda no aparelho; " +
+        "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma; as expressivas têm narração gerada em lote. " +
         "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
@@ -3491,7 +3528,7 @@ return html;
      amostra, sem botão de selecionar fingindo que narram. */
   function idVozEfetivaPlayer() {
     var l = livroTocando();
-    return String((l && l.vozId) || settings.vozPadrao || "kokoro:dora");
+    return String(settings.vozPadrao || (l && l.vozId) || "kokoro:dora");
   }
   function nomeVozAtualPlayer() {
     var id = idVozEfetivaPlayer();
@@ -3516,12 +3553,14 @@ return html;
     pararAmostras();
     if (window.speechSynthesis) speechSynthesis.cancel();
     definirSetting("vozPadrao", id);
+    // Troca no motor ANTES de salvar no banco: a frase atual já
+    // recomeça na voz nova, sem esperar o IndexedDB.
+    if (Player && Player.setVoice) Player.setVoice(id);
     var l = livroTocando();
     if (l) {
       l.vozId = id;
       try { await DB.putBook(l); } catch (e) { /* padrão já ficou salvo */ }
     }
-    if (Player && Player.setVoice) Player.setVoice(id);
     else if (Player && estadoPlayer().tocando)
       Player.seekSentence(estadoPlayer().frase || 0);
     if (contexto && contexto.retomar && Player && !estadoPlayer().tocando)
@@ -3594,8 +3633,9 @@ return html;
       var selos = (opcoes.selos || []).map(function (selo) {
         return seloVoz(selo[0], selo[1] || "");
       }).join("") + (ativa
-        ? seloVoz(opcoes.disponivel ? "Ativa" : "Salva, indisponível", "selo-uso") : "");
-      return '<div class="voz-item voz-player-item' + (ativa && opcoes.disponivel ? " voz-ativa" : "") +
+        ? seloVoz(opcoes.disponivel ? "Ativa"
+          : opcoes.pendente ? "Ativa — falta baixar" : "Salva, indisponível", "selo-uso") : "");
+      return '<div class="voz-item voz-player-item' + (ativa ? " voz-ativa" : "") +
         '">' +
         '<span class="voz-icone">' + icone(opcoes.icone || "graphic_eq") + "</span>" +
         '<span class="info"><b>' + esc(opcoes.nome) + '</b><span class="selos-voz">' + selos + "</span>" +
@@ -3709,6 +3749,7 @@ return html;
       return linhaPlayer({
         id: voz.id, nome: voz.nome, disponivel: disponivel, selos: selos,
         detalhe: detalhe, amostra: amostra, acao: acao,
+        pendente: (voz.motor === "piper" || voz.motor === "kokoro") && !disponivel,
         statusId: voz.motor === "piper" || voz.motor === "kokoro" ? voz.id : "",
         icone: voz.tipo === "expressiva" ? "graphic_eq" : "record_voice_over"
       });
@@ -3781,6 +3822,9 @@ return html;
           return v.id === b.dataset.playerBaixarVoz;
         })[0];
         if (!piper) return;
+        definirSetting("vozPadrao", piper.id);
+        var livroSel = livroTocando();
+        if (livroSel) { livroSel.vozId = piper.id; DB.putBook(livroSel).catch(function () {}); }
         pararAmostras();
         contexto.transicao = true;
         dialogoEscVoltar = function () { menuVozesPlayer(contexto); };
@@ -3816,6 +3860,9 @@ return html;
         var voz = CatalogoVozes.CATALOGO.filter(function (v) {
           return v.id === vozId;
         })[0];
+        definirSetting("vozPadrao", vozId);
+        var livroSelK = livroTocando();
+        if (livroSelK) { livroSelK.vozId = vozId; DB.putBook(livroSelK).catch(function () {}); }
         pararAmostras();
         contexto.transicao = true;
         dialogoEscVoltar = function () { menuVozesPlayer(contexto); };

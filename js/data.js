@@ -40,6 +40,7 @@
     // Voz
     vozPadrao: 'kokoro:dora', // Dora Clara é a voz padrão (30/12/2026)
     doraPadraoAplicada: false, // migração única do padrão antigo
+    doraPadraoV2Aplicada: false, // 30/12: Dora padrão mesmo sobre escolha anterior (pedido de Samuel)
     vozOnlinePermitida: false, // padrão: só voz LOCAL (texto não sai do aparelho)
     tomVoz: 1.0,
     ritmoVoz: 1.0,
@@ -105,11 +106,14 @@
         // navegador passa para a Dora Clara, a nova voz padrão.
         // Quem escolheu uma voz específica mantém a escolha, e
         // trocar depois não é desfeito (a marca fica salva).
-        if (!merged.doraPadraoAplicada) {
+        if (!merged.doraPadraoV2Aplicada) {
+          // Samuel pediu a Dora como padrão e ela não veio para quem
+          // já tinha outra voz ativa (ex.: Faber baixada). Esta
+          // migração única força a Dora uma vez; trocar depois vale
+          // e não é desfeito (a marca fica salva).
+          merged.doraPadraoV2Aplicada = true;
           merged.doraPadraoAplicada = true;
-          if (!merged.vozPadrao || merged.vozPadrao === 'navegador-padrao') {
-            merged.vozPadrao = 'kokoro:dora';
-          }
+          merged.vozPadrao = 'kokoro:dora';
           Settings.save(merged);
         }
         return merged;

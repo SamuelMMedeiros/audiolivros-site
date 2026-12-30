@@ -32,20 +32,6 @@
   "use strict";
 
   var CATALOGO = [
-    /* ---- Piper: leves offline, baixam e narram no aparelho ---- */
-    { id: "piper:cadu", nome: "Cadu", genero: "masculina", tipo: "leve",
-      motor: "piper", amostraChave: "cadu",
-      perfil: "Clara e direta, boa para ouvir por horas." },
-    { id: "piper:faber", nome: "Faber", genero: "masculina", tipo: "leve",
-      motor: "piper", amostraChave: "faber",
-      perfil: "Conhecida dos leitores abertos, tom firme." },
-    { id: "piper:jeff", nome: "Jeff Leve", genero: "masculina", tipo: "leve",
-      motor: "piper", amostraChave: "jeff",
-      perfil: "Tom de conversa, leve e próximo." },
-    { id: "piper:edresson", nome: "Edresson Direto", genero: "masculina",
-      tipo: "leve", motor: "piper", amostraChave: "edresson",
-      perfil: "Direta e objetiva, sem rodeio." },
-
     /* ---- Kokoro: leves offline no aparelho (download compartilhado) ---- */
     { id: "kokoro:dora", nome: "Dora Clara", genero: "feminina", tipo: "leve",
       motor: "kokoro", amostra: "kokoro-pf-dora",
@@ -72,6 +58,20 @@
       genero: "feminina", tipo: "leve", motor: "kokoro",
       amostra: "kokoro-pf-dora-personalizada",
       perfil: "Variação da Dora com um toque do Alex, um pouco mais íntima." },
+
+    /* ---- Piper: leves offline, baixam e narram no aparelho ---- */
+    { id: "piper:cadu", nome: "Cadu", genero: "masculina", tipo: "leve",
+      motor: "piper", amostraChave: "cadu",
+      perfil: "Clara e direta, boa para ouvir por horas." },
+    { id: "piper:faber", nome: "Faber", genero: "masculina", tipo: "leve",
+      motor: "piper", amostraChave: "faber",
+      perfil: "Conhecida dos leitores abertos, tom firme." },
+    { id: "piper:jeff", nome: "Jeff Leve", genero: "masculina", tipo: "leve",
+      motor: "piper", amostraChave: "jeff",
+      perfil: "Tom de conversa, leve e próximo." },
+    { id: "piper:edresson", nome: "Edresson Direto", genero: "masculina",
+      tipo: "leve", motor: "piper", amostraChave: "edresson",
+      perfil: "Direta e objetiva, sem rodeio." },
 
     /* ---- Qwen: expressivas, narração gerada em lote ---- */
     { id: "qwen:sofia", nome: "Sofia Expressiva", genero: "feminina",

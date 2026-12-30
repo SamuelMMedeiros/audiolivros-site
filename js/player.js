@@ -528,7 +528,10 @@
 
   function vozEscolhidaId() {
     var s = settings();
-    return (book && book.vozId) || s.vozPadrao || 'kokoro:dora';
+    // A seleção atual (vozPadrao) vence a voz antiga salva no livro:
+    // escolher na tela de Vozes/player vale na hora, sem o livro
+    // ressuscitar a voz anterior (ex.: Faber sobre a Dora padrão).
+    return s.vozPadrao || (book && book.vozId) || 'kokoro:dora';
   }
   // Voz do catálogo escolhida mas ainda não baixada: o play pede o
   // download em vez de trocar para a voz do navegador em silêncio.
@@ -591,6 +594,7 @@
     if (neuralUrl) { try { URL.revokeObjectURL(neuralUrl); } catch (e) {} neuralUrl = ''; }
   }
   function speakNeural(text, ch, gen) {
+    var vozDaFrase = neuralVoiceId();
     var cap = state.capitulo;
     var fra = state.frase;
     state.tocando = true;
@@ -609,7 +613,9 @@
       }
     }
     neuralBlob(cap, fra, text).then(function (blob) {
-      if (gen !== generation || !state.tocando) return;
+      // Áudio gerado pela voz anterior nunca toca depois da troca.
+      if (gen !== generation || !state.tocando ||
+          neuralVoiceId() !== vozDaFrase) return;
       state.gerando = false;
       stopNeuralAudio();
       neuralUrl = URL.createObjectURL(blob);
@@ -641,7 +647,7 @@
     neuralFailed = true;
     stopNeuralAudio();
     state.gerando = false;
-    if (!synth || !findVoice((book && book.vozId) || settings().vozPadrao)) {
+    if (!synth || !findVoice(settings().vozPadrao || (book && book.vozId))) {
       // Sem voz do navegador utilizável: pausa nesta frase, nunca
       // avança capítulos nem marca o livro como ouvido.
       failVoice(message + ' Não há voz do navegador utilizável aqui; ' +
@@ -678,7 +684,7 @@
     if (state.frase >= ch.frases.length) { advanceChapterOrFinish(); return; }
     var gen = ++generation;
     if (neuralVoiceId()) { speakNeural(text, ch, gen); return; }
-    var voice = findVoice((book && book.vozId) || s.vozPadrao);
+    var voice = findVoice(s.vozPadrao || (book && book.vozId));
     if (!voice) { failVoice(noVoiceMessage()); return; }
     var utterance = new SpeechSynthesisUtterance(text);
     utterance.voice = voice;
@@ -859,7 +865,7 @@
         var semDownload = catalogoSemDownload();
         if (semDownload && !neuralVoiceId()) throw new Error(semDownload);
         if (!neuralVoiceId() &&
-            !findVoice((book && book.vozId) || settings().vozPadrao)) {
+            !findVoice(settings().vozPadrao || (book && book.vozId))) {
           throw new Error(noVoiceMessage());
         }
         if (!chapters.length) {
@@ -1005,11 +1011,19 @@
     setVoice: function (id) {
       if (book && id) book.vozId = id;
       neuralFailed = false;
+      // Troca de voz vale já: invalida síntese/áudio da voz antiga
+      // (inclusive pré-gerada da próxima frase e a frase atual em
+      // andamento), para a frase atual nascer de novo na voz nova.
+      // Pausado continua pausado, mas sem áudio velho para retomar.
+      generation++;
+      stopNeuralAudio();
+      if (synth) synth.cancel();
       neuralCache.clear();
+      state.gerando = false;
       consecutiveErrors = 0;
       fastEnds = 0;
       state.erro = '';
-      restartIfPlaying();
+      if (state.tocando) speakCurrent();
       emit();
     },
 
