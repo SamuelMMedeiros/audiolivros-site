@@ -400,7 +400,22 @@
           return f && f.size === BIN_BYTES;
         }).catch(function () { return false; }).then(function (ok) {
           if (ok) return true;
-          return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES, null, null)
+          /* Prazo duro: bin extra sem timeout prendia a troca
+             para voz expressiva em "processando" sem fim. */
+          var controle = typeof AbortController !== 'undefined'
+            ? new AbortController() : null;
+          var prazoBin = controle ? setTimeout(function () {
+            try { controle.abort(); } catch (e) {}
+          }, 25000) : null;
+          return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES,
+            controle ? controle.signal : null, null)
+            .then(function (blob) {
+              if (prazoBin) clearTimeout(prazoBin);
+              return blob;
+            }, function (e) {
+              if (prazoBin) clearTimeout(prazoBin);
+              throw e;
+            })
             .then(function (blob) {
               if (!blob || blob.size !== BIN_BYTES) {
                 throw new Error('O arquivo da voz expressiva veio incompleto.');

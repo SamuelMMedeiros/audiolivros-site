@@ -459,6 +459,7 @@
   var onlineAbortos = {};      // origem -> Set de AbortController
   var onlineBloqueadoAte = 0;  // 429 do servidor: respeita e cai p/ local
   var neuralWatchdog = null;   // destrava síntese que nunca vira som
+  var watchdogReinicios = 0;   // resets de motor seguidos sem som (teto 1)
   var gerandoTicker = null;    // contador "Preparando a voz… Ns"
   function startGerandoTicker() {
     if (gerandoTicker) return;
@@ -1724,6 +1725,7 @@
     }
 
     function tocarBlob(indice, blob, urlPronta, offsetSegundos, offsetFrac) {
+      watchdogReinicios = 0; // som chegou: próximo travamento ganha reset novo
       state.gerando = false;
       state.gerandoDesde = 0;
       var audio = unlockNeuralAudio() || new Audio();
@@ -1836,15 +1838,22 @@
       var motorDaFrase = motorKey(vozDaFrase);
       var quente = !!warmNeuralMotors[motorDaFrase] ||
         (motorDaFrase === 'kokoro' && A.KokoroVoices &&
-          A.KokoroVoices.isWarm && A.KokoroVoices.isWarm());
+          A.KokoroVoices.isWarm && A.KokoroVoices.isWarm()) ||
+        (motorDaFrase === 'piper' && A.PiperVoices &&
+          A.PiperVoices.isWarm && A.PiperVoices.isWarm(vozDaFrase));
       var rtf = rtfGuardado(motorDaFrase) || 30;
-      /* Orçamento de silêncio pelo tamanho/RTF. Estourou: outra voz
-         assume TEMPORARIAMENTE, sem resetar o motor (a síntese em
-         voo termina, entra no cache e aquece; a próxima frase volta
-         para a escolhida). Reset só em erro/timeout duro do worker. */
-      var limiteWatchdog = motorDaFrase === 'online' ? 18000
-        : Math.min(60000, Math.max(quente ? 20000 : 35000,
-            pedacos[indice].length * rtf * 3 + 10000));
+      /* Orçamento de silêncio pelo tamanho/RTF, curto de propósito:
+         trocar de voz e ficar "processando" 20-60s é o defeito
+         relatado no aparelho. Estourou: outra voz assume
+         TEMPORARIAMENTE; sem alternativa, o motor é reiniciado e a
+         frase tenta de novo uma vez, com aviso. Nunca espera sem
+         prazo nem pausa muda em silêncio. */
+      var limiteWatchdog = motorDaFrase === 'online' ? 15000
+        : quente
+          ? Math.min(15000, Math.max(8000,
+              pedacos[indice].length * rtf * 2 + 4000))
+          : Math.min(40000, Math.max(25000,
+              pedacos[indice].length * rtf * 2 + 10000));
       neuralWatchdog = setTimeout(function () {
         if (gen !== generation || !state.tocando) return;
         var outras = vozesCatalogoBaixadas().filter(function (id) {
@@ -1862,9 +1871,28 @@
           failedAte[vozDaFrase] = Date.now() + 120000;
           generation++;
           speakCurrent();
+        } else if (watchdogReinicios < 1) {
+          /* Sem alternativa: a síntese em voo pode estar morta
+             segurando a fila serial (troca de voz esperava atrás
+             dela). Reinicia o motor e relê a frase na voz
+             escolhida, declarado. */
+          watchdogReinicios++;
+          /* A promise travada fica no neuralCache: sem limpar, o
+             retry recebia a MESMA promise morta e travava de novo. */
+          Array.from(neuralCache.keys()).forEach(function (k) {
+            if (k.indexOf(vozDaFrase + '|') === 0) neuralCache.delete(k);
+          });
+          resetNeuralMotor(vozDaFrase,
+            'O motor da voz foi reiniciado para destravar a troca.');
+          state.erro = nomeVozCatalogo(vozDaFrase) +
+            ' travou ao preparar; reiniciei o motor e tentei de novo.';
+          if (onError) { try { onError(state.erro); } catch (e) {} }
+          generation++;
+          speakCurrent();
+        } else {
+          neuralFallback(nomeVozCatalogo(vozDaFrase) +
+            ' não respondeu neste aparelho agora.', vozDaFrase, true);
         }
-        /* Sem alternativa: segue esperando o motor (watchdog duro
-           do worker destrava), em vez de pausar mudo. */
       }, limiteWatchdog);
       neuralBlob(cap, fra, indice, pedacos[indice], vozDaFrase,
         { prioridade: 2, origem: 'play' })
@@ -2673,10 +2701,13 @@
       failedAte = {};
       autoplayBlocked = false;
       limparFallback();
-      /* Cancela fila da voz antiga (pré-busca/aquecimento), sem
-         matar worker nem limpar cache: sessão quente e áudio já
-         gerado continuam valendo. */
-      cancelQueuedMotors({ origens: ['prefetch', 'aquecer'],
+      watchdogReinicios = 0;
+      /* Cancela TODA a fila da voz antiga, inclusive pedaço
+         'play' enfileirado e pré-geração: sem isso a voz nova
+         esperava sínteses abandonadas em série na fila serial
+         do motor ("troquei a voz e ficou só processando").
+         Worker e cache ficam: sessão quente continua valendo. */
+      cancelQueuedMotors({ origens: ['play', 'prefetch', 'aquecer', 'pregerar'],
         vozDiferenteDe: id });
       /* Trocar de voz não perde o ponto: tocando relê dali na voz
          nova; pausado o ponto vira pendente para o próximo play. */

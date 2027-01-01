@@ -4550,7 +4550,9 @@ return html;
     var l = livroTocando();
     if (l) {
       l.vozId = id;
-      try { await DB.putBook(l); } catch (e) { /* padrão já ficou salvo */ }
+      /* Não esperar o IndexedDB para retomar o som: banco lento
+         prendia a troca de voz em "processando". */
+      DB.putBook(l).catch(function () { /* padrão já ficou salvo */ });
     }
     else if (Player && estadoPlayer().tocando)
       Player.seekSentence(estadoPlayer().frase || 0);
