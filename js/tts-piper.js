@@ -360,7 +360,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=19');
+    worker = new Worker('js/tts-worker.js?v=20');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

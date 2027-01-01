@@ -40,7 +40,7 @@ var queue = Promise.resolve();
 /* Motor guardado no Cache Storage: depois do download da voz,
    fonemizador/ORT abrem sem internet (o SW também guarda os
    scripts; aqui ficam wasm/data, que o worker busca direto). */
-var MOTOR_CACHE = 'audiolivros-motor-v1';
+var MOTOR_CACHE = 'audiolivros-motor-v2';
 function fetchBuffer(url) {
   function daRede() {
     return fetch(url).then(function (res) {

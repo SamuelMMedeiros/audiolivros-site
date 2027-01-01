@@ -6,16 +6,16 @@
    Motor das vozes (jsDelivr pinado) e fontes ganham cache runtime
    para a
    voz baixada funcionar em modo avião de verdade. */
-const CACHE = "audiolivros-shell-v23";
-const MOTOR_CACHE = "audiolivros-motor-v1";
+const CACHE = "audiolivros-shell-v24";
+const MOTOR_CACHE = "audiolivros-motor-v2";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg",
   "./icon-192.png", "./icon-512.png",
-  "./css/styles.css?v=21", "./js/config-conta.js?v=12", "./js/data.js?v=22",
+  "./css/styles.css?v=22", "./js/config-conta.js?v=12", "./js/data.js?v=22",
   "./js/secoes.js?v=1", "./js/importer.js?v=14",
-  "./js/tts-piper.js?v=21", "./js/tts-kokoro.js?v=12", "./js/player.js?v=30",
+  "./js/tts-piper.js?v=22", "./js/tts-kokoro.js?v=13", "./js/player.js?v=31",
   "./js/conta.js?v=14", "./js/drive.js?v=14", "./js/catalogo-vozes.js?v=18",
-  "./js/pwa.js?v=2", "./js/app.js?v=34",
-  "./js/tts-worker.js?v=19", "./js/tts-kokoro-worker.js?v=9"];
+  "./js/pwa.js?v=3", "./js/app.js?v=34",
+  "./js/tts-worker.js?v=20", "./js/tts-kokoro-worker.js?v=10"];
 const MOTOR_PERMITIDO = [
   /^https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@1\.22\.0\/dist\//,
   /^https:\/\/cdn\.jsdelivr\.net\/npm\/@diffusionstudio\/piper-wasm@1\.0\.0\/build\//,
@@ -48,7 +48,7 @@ self.addEventListener("fetch", (e) => {
       caches.open(MOTOR_CACHE).then((c) =>
         c.match(e.request).then((guardado) => guardado ||
           fetch(e.request).then((r) => {
-            if (r.ok || r.type === "opaque") {
+            if (r.ok) { /* opaque sem status já congelou erro de fonte p/ sempre */
               const copia = r.clone();
               e.waitUntil(c.put(e.request, copia).catch(() => {}));
             }

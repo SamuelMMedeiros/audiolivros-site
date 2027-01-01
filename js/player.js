@@ -1726,6 +1726,7 @@
 
     function tocarBlob(indice, blob, urlPronta, offsetSegundos, offsetFrac) {
       watchdogReinicios = 0; // som chegou: próximo travamento ganha reset novo
+      if (/está aquecendo/.test(state.erro || '')) state.erro = '';
       state.gerando = false;
       state.gerandoDesde = 0;
       var audio = unlockNeuralAudio() || new Audio();
@@ -1848,10 +1849,20 @@
          TEMPORARIAMENTE; sem alternativa, o motor é reiniciado e a
          frase tenta de novo uma vez, com aviso. Nunca espera sem
          prazo nem pausa muda em silêncio. */
+      /* Frio Kokoro: abrir sessão de 92 MB no POCO passa de 40s;
+         watchdog menor que o prazo do init (90s) aposentava a Dora
+         antes dela terminar de aquecer e caía p/ o navegador
+         (print 01/01). Frio espera o init + a frase, declarado. */
+      if (!quente && motorDaFrase === 'kokoro') {
+        state.erro = nomeVozCatalogo(vozDaFrase) +
+          ' está aquecendo neste aparelho; a primeira frase pode demorar um pouco.';
+        emit();
+      }
       var limiteWatchdog = motorDaFrase === 'online' ? 15000
         : quente
           ? Math.min(15000, Math.max(8000,
               pedacos[indice].length * rtf * 2 + 4000))
+          : motorDaFrase === 'kokoro' ? 130000
           : Math.min(40000, Math.max(25000,
               pedacos[indice].length * rtf * 2 + 10000));
       neuralWatchdog = setTimeout(function () {
@@ -1860,18 +1871,21 @@
           return motorKey(id) !== motorDaFrase;
         });
         if (outras.length) {
+          /* Não-temporário: temporário de aquecimento é limpo
+             pelo expirar ao ver motor quente e voltava p/ a
+             promise travada em loop sem som. Declarado até o
+             próximo play tentar a escolhida de novo. */
           definirFallback(outras[0], nomeVozCatalogo(vozDaFrase) +
             ' está demorando neste aparelho; segui já com ' +
             nomeVozCatalogo(outras[0]) +
-            ' e volto para ela quando aquecer.', true);
-          generation++;
-          speakCurrent();
-        } else if (findVoice(vozEscolhidaId())) {
-          failedNeuralVoices[vozDaFrase] = true;
-          failedAte[vozDaFrase] = Date.now() + 120000;
+            ' e tento ela de novo no próximo play.');
           generation++;
           speakCurrent();
         } else if (watchdogReinicios < 1) {
+          /* Existir voz do navegador NÃO aposenta a escolhida:
+             antes esse atalho marcava a Dora como falha e o
+             caminho terminava no navegador. Sem outra voz de
+             catálogo, reinicia o motor e tenta a escolhida. */
           /* Sem alternativa: a síntese em voo pode estar morta
              segurando a fila serial (troca de voz esperava atrás
              dela). Reinicia o motor e relê a frase na voz
@@ -1919,9 +1933,14 @@
           if (gen !== generation || !state.tocando) return;
           if (/cancelada/i.test(String((e && e.message) || ''))) return;
           state.gerando = false;
+          /* Falha de uma voz não aposenta o motor inteiro: outra
+             voz do mesmo catálogo tenta antes do navegador.
+             Motivo real vai na mensagem (diagnóstico no print). */
+          var detalhe = String((e && e.message) || '').slice(0, 120);
           neuralFallback(nomeVozCatalogo(vozDaFrase) +
-            ' não conseguiu narrar neste aparelho agora.',
-            vozDaFrase, true);
+            ' não conseguiu narrar neste aparelho agora' +
+            (detalhe ? ' (' + detalhe + ').' : '.'),
+            vozDaFrase, false);
         });
     }
     if (opcoes.blobRetomada) {
@@ -1960,7 +1979,12 @@
       failedNeuralVoices[failedId] = true;
       failedAte[failedId] = Date.now() + 120000; // expira: próximo play tenta
     }
-    if (failedId && motorFailure) {
+    /* Duas vozes do mesmo motor falhando = motor, não voz: aposenta
+       o motor p/ não tentar o catálogo inteiro em série. */
+    if (failedId) falhaExpirada(failedId);
+    var mesmoMotorFalhas = failedId ? Object.keys(failedNeuralVoices)
+      .filter(function (id) { return motorKey(id) === motorKey(failedId); }).length : 0;
+    if (failedId && (motorFailure || mesmoMotorFalhas >= 2)) {
       failedNeuralMotors[motorKey(failedId)] = true;
       failedAte['motor:' + motorKey(failedId)] = Date.now() + 120000;
       warmNeuralMotors[motorKey(failedId)] = false;

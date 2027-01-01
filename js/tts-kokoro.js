@@ -119,7 +119,9 @@
         return !!f && f.size === par[1];
       }).catch(function () { return false; });
     })).then(function (oks) {
-      if (!oks.every(Boolean)) {
+      /* Só o modelo (92 MB) derruba o registro: bin faltando se
+         repara sozinho no ensureVoice (0,5 MB), sem rebaixar tudo. */
+      if (!oks[0]) {
         var reg = registro();
         delete reg.baixado;
         salvarRegistro(reg);
@@ -322,7 +324,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=9');
+    worker = new Worker('js/tts-kokoro-worker.js?v=10');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -387,17 +389,29 @@
     worker = null;
   }
 
-  /* Estilo expressivo desce sob demanda, só o bin da receita
-     pedida (não os cinco), e fica guardado no OPFS. */
+  /* Bin da receita (base ou expressivo) faltando/corrompido no
+     OPFS se repara sozinho com download pequeno e prazo: pf_dora
+     despejado derrubava só a Dora p/ o navegador (print 01/01). */
   function garantirBinsExtras(necessarios) {
     var extras = (necessarios || []).filter(function (b) {
-      return BINS_EXTRAS.indexOf(b) >= 0;
+      return BINS.indexOf(b) >= 0;
     });
     if (!extras.length) return Promise.resolve();
     return opfsDir().then(function (dir) {
       return Promise.all(extras.map(function (b) {
         return opfsFile('kokoro-' + b + '.bin').then(function (f) {
-          return f && f.size === BIN_BYTES;
+          if (!f || f.size !== BIN_BYTES) return false;
+          /* Tamanho certo não prova bin são: amostra finita e
+             não-zero, senão rebaixa (corrompido do mesmo tamanho). */
+          return f.arrayBuffer().then(function (buf) {
+            var v = new Float32Array(buf);
+            var soma = 0;
+            for (var i = 0; i < v.length; i += 997) {
+              if (!isFinite(v[i])) return false;
+              soma += Math.abs(v[i]);
+            }
+            return soma > 0;
+          });
         }).catch(function () { return false; }).then(function (ok) {
           if (ok) return true;
           /* Prazo duro: bin extra sem timeout prendia a troca
@@ -418,7 +432,7 @@
             })
             .then(function (blob) {
               if (!blob || blob.size !== BIN_BYTES) {
-                throw new Error('O arquivo da voz expressiva veio incompleto.');
+                throw new Error('O arquivo da voz veio incompleto.');
               }
               return dir.getFileHandle('kokoro-' + b + '.bin', { create: true })
                 .then(function (h) { return h.createWritable(); })
@@ -429,7 +443,7 @@
         });
       }));
     }).catch(function (e) {
-      throw new Error('Não consegui preparar a voz expressiva agora (' +
+      throw new Error('Não consegui preparar a voz agora (' +
         String((e && e.message) || 'sem internet') +
         '). Conecte no Wi-Fi uma vez e toque em tocar de novo.');
     });
@@ -438,8 +452,22 @@
   function v0(id) { return id ? byId(id) : null; }
   function ensureVoice(id) {
     if (!isDownloaded()) {
-      return Promise.reject(new Error(
-        'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
+      /* Registro apagado mas modelo íntegro no OPFS: repara os
+         bins e restaura o registro, sem pedir download de novo. */
+      return opfsFile('kokoro-model.onnx').then(function (f) {
+        if (!f || f.size !== MODELO_BYTES) throw new Error('sem modelo');
+        var v0 = id ? byId(id) : null;
+        var bins = v0 ? v0.receita.map(function (p) { return p.bin; })
+          : BINS_BASE.slice();
+        return garantirBinsExtras(bins).then(function () {
+          salvarRegistro({ baixado: true, em: Date.now() });
+          return ensureVoice(id);
+        });
+      }).catch(function (e) {
+        if (e && /preparar a voz/.test(e.message || '')) throw e;
+        throw new Error(
+          'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).');
+      });
     }
     var v = id ? byId(id) : null;
     var necessarios = v ? v.receita.map(function (parte) { return parte.bin; })
@@ -619,7 +647,7 @@
         [], timeout);
     }
     return ensureVoice(id).then(falar).catch(function (e) {
-      if (/cancelada|reiniciado|Baixe|preparar a voz expressiva|demorou/i.test(
+      if (/cancelada|reiniciado|Baixe|preparar a voz|demorou/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
       return ensureVoice(id).then(falar);

@@ -70,7 +70,11 @@ img{max-width:100%; display:block}
   width:1em; height:1em; overflow:hidden; flex:none;
   line-height:1; letter-spacing:normal; text-transform:none; display:inline-block; white-space:nowrap;
   direction:ltr; -webkit-font-smoothing:antialiased; font-variation-settings:"FILL" 0,"wght" 500,"GRAD" 0,"opsz" 24;
-  user-select:none; flex:none}
+  font-feature-settings:"liga" 1; user-select:none; flex:none}
+/* Sem a fonte confirmada, nunca vaza a ligatura como texto cortado
+   ("graphic_eq" virando "gr"): o espaço do ícone fica, o texto some.
+   js/pwa.js adiciona .icones-ok quando a fonte carrega de verdade. */
+html:not(.icones-ok) .msr{visibility:hidden}
 .msr.fill{font-variation-settings:"FILL" 1,"wght" 600,"GRAD" 0,"opsz" 24}
 
 /* ---------- botões / chips / campos ---------- */
