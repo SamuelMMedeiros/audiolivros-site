@@ -415,7 +415,8 @@
     // Seção fora da história pulada por último (nunca em silêncio:
     // a interface mostra categoria/confiança e "ouvir mesmo assim").
     secaoPulada: null,       // {indice,titulo,rotulo,confianca,em}
-    secaoAguardando: null    // {indice,titulo,rotulo,confianca} perguntando
+    secaoAguardando: null,   // {indice,titulo,rotulo,confianca} perguntando
+    preGeracao: null         // snapshot da preparação visível (ver abaixo)
   };
 
   var onState = null;
@@ -457,6 +458,7 @@
   var onlineFila = [];         // fila com prioridade do processamento online
   var onlineAtivas = 0;
   var onlineAbortos = {};      // origem -> Set de AbortController
+  var onlineEmVoo = {};        // origem -> Set de itens (cancelar marca o item)
   var onlineBloqueadoAte = 0;  // 429 do servidor: respeita e cai p/ local
   var neuralWatchdog = null;   // destrava síntese que nunca vira som
   var watchdogReinicios = 0;   // resets de motor seguidos sem som (teto 1)
@@ -469,7 +471,11 @@
     }, 1000);
   }
   var unsavedSeconds = 0;
-  var preGeracaoCancelada = false;
+  var preGeracaoCancelada = false; // compat: espelha o job atual
+  var preJob = null;               // preparação visível em andamento/pausada
+  var prePersistida = null;        // último estado salvo (reload)
+  var preTicker = null;            // 1s: ETA/tempo decorrido na tela
+  var preEstimativaCache = null;   // {chave, em, valor} estimarPreGeracao
   var aquecimentoSeq = 0; // só o aquecimento mais novo pré-gera
   /* ---- Tiers por capacidade do aparelho ----
      Nenhum aparelho fica de fora: fraco narra com a voz leve
@@ -590,7 +596,10 @@
     if (!self.caches) return Promise.resolve(null);
     return caches.open(cacheNome)
       .then(function (c) { return c.match('/__audio/' + encodeURIComponent(chave)); })
-      .then(function (r) { return r ? r.blob() : null; })
+      .then(function (r) {
+        if (r) tocarIndiceCache(cacheNome, chave);
+        return r ? r.blob() : null;
+      })
       .catch(function () { return null; });
   }
   /* Índice de metadados de tamanho: poda e espaço leem SÓ o índice
@@ -604,7 +613,14 @@
      próxima reconciliação reler o header dos faltantes. */
   var AUDIO_META_CACHE = 'audiolivros-audio-meta-v1';
   var AUDIO_META_URL = '/__audio-meta/indice-tamanhos.json';
-  var indiceTamanhos = null;   // Map 'cache|url' -> bytes (null: não lido)
+  var indiceTamanhos = null;   // Map 'cache|url' -> meta (null: não lido)
+  /* Meta v2: {b:bytes, l:livroId, c:capitulo, m:marcado(manter),
+     u:ultimoUso}. É o que torna a poda LRU de verdade (uso atualiza
+     u, sem regravar o blob) e protege o livro/capítulo atual, o que
+     está preparando e o que a pessoa marcou para manter: a poda
+     apaga primeiro o resto, do menos usado para o mais usado, e só
+     encosta em protegido se não houver outro jeito de caber — o
+     capítulo tocando/preparando nunca sai na poda automática. */
   var indiceCarregando = null;
   var indicePersistirTimer = null;
   var indicePersistirFila = Promise.resolve();
@@ -629,8 +645,13 @@
         indiceTamanhos = new Map();
         var itens = dados && dados.itens;
         if (itens) Object.keys(itens).forEach(function (k) {
-          var n = Number(itens[k]);
-          if (n > 0) indiceTamanhos.set(k, n);
+          var v = itens[k];
+          var meta = (v && typeof v === 'object')
+            ? { b: Number(v.b) || 0, l: v.l != null ? v.l : null,
+                c: typeof v.c === 'number' ? v.c : null,
+                m: !!v.m, u: Number(v.u) || 0 }
+            : { b: Number(v) || 0, l: null, c: null, m: false, u: 0 };
+          if (meta.b > 0) indiceTamanhos.set(k, meta);
         });
         return indiceTamanhos;
       })
@@ -645,8 +666,8 @@
       indicePersistirTimer = null;
     }
     var itens = {};
-    indiceTamanhos.forEach(function (bytes, k) { itens[k] = bytes; });
-    var corpo = JSON.stringify({ v: 1, itens: itens });
+    indiceTamanhos.forEach(function (meta, k) { itens[k] = meta; });
+    var corpo = JSON.stringify({ v: 2, itens: itens });
     indicePersistirFila = indicePersistirFila.then(function () {
       return caches.open(AUDIO_META_CACHE).then(function (c) {
         return c.put(AUDIO_META_URL, new Response(corpo, {
@@ -663,14 +684,76 @@
       persistirIndiceTamanhos();
     }, 1500);
   }
-  function registrarTamanhoCache(cacheNome, url, bytes) {
+  function registrarTamanhoCache(cacheNome, url, bytes, metaExtra) {
     return carregarIndiceTamanhos().then(function (indice) {
       var k = chaveIndice(cacheNome, url);
-      if (indice.get(k) !== bytes) {
-        indice.set(k, bytes);
-        agendarPersistirIndice();
-      }
+      var atual = indice.get(k) || { b: 0, l: null, c: null, m: false, u: 0 };
+      var novo = { b: bytes,
+        l: metaExtra && metaExtra.livroId != null ? metaExtra.livroId : atual.l,
+        c: metaExtra && typeof metaExtra.capitulo === 'number'
+          ? metaExtra.capitulo : atual.c,
+        m: atual.m || !!(metaExtra && metaExtra.marcado),
+        u: Date.now() };
+      indice.set(k, novo);
+      agendarPersistirIndice();
     }).catch(function () {});
+  }
+  /* Uso real renova o LRU (só o metadado, nunca o blob). */
+  function tocarIndiceCache(cacheNome, chave) {
+    if (!indiceTamanhos) return;
+    var meta = indiceTamanhos.get(
+      chaveIndice(cacheNome, '/__audio/' + encodeURIComponent(chave)));
+    if (meta && Date.now() - (meta.u || 0) > 60000) {
+      meta.u = Date.now();
+      agendarPersistirIndice();
+    }
+  }
+  /* Áudio já guardado adotado por um escopo (preparação conferiu
+     que existe): sem isto o metadado antigo sem livro/capítulo
+     ficava nível 0 e a poda LRU podia apagar, no meio da própria
+     preparação, trecho que ela contou como pronto/marcado. */
+  function adotarMetaCache(cacheNome, chave, metaExtra) {
+    if (!metaExtra) return Promise.resolve();
+    return carregarIndiceTamanhos().then(function (indice) {
+      var k = chaveIndice(cacheNome,
+        '/__audio/' + encodeURIComponent(chave));
+      var meta = indice.get(k);
+      if (!meta) {
+        meta = { b: 0, l: null, c: null, m: false, u: 0 };
+        indice.set(k, meta);
+      }
+      if (metaExtra.livroId != null) meta.l = metaExtra.livroId;
+      if (typeof metaExtra.capitulo === 'number') {
+        meta.c = metaExtra.capitulo;
+      }
+      if (metaExtra.marcado) meta.m = true;
+      meta.u = Date.now();
+      agendarPersistirIndice();
+    }).catch(function () {});
+  }
+  /* Nível de proteção na poda: 0 apaga primeiro; 1 marcado/outro
+     livro protegido; 2 livro atual/preparando (outro capítulo);
+     3 capítulo tocando ou escopo preparando agora — nunca apaga
+     na poda automática (estourar o teto mole é melhor que sumir
+     com o áudio que a pessoa está ouvindo/preparando). */
+  function nivelProtecaoCache(meta) {
+    if (!meta) return 0;
+    var livroAtual = state.bookId != null ? state.bookId
+      : (book ? book.id : null);
+    var preparando = (typeof preJob !== 'undefined' && preJob &&
+      (preJob.status === 'gerando' || preJob.status === 'conferindo' ||
+       preJob.status === 'pausado' || preJob.status === 'preparando'))
+      ? preJob : null;
+    if (preparando && meta.l != null &&
+        String(meta.l) === String(preparando.livroId) &&
+        (preparando.escopo === 'livro' ||
+         meta.c === preparando.capitulo)) return 3;
+    if (livroAtual != null && meta.l != null &&
+        String(meta.l) === String(livroAtual)) {
+      return meta.c === state.capitulo ? 3 : 2;
+    }
+    if (meta.m) return 1;
+    return 0;
   }
   /* Chaves + tamanhos de um cache sem ler blob conhecido: o índice
      responde; faltante lê header (ou blob legado) uma vez e entra
@@ -695,10 +778,11 @@
             }
           });
           var tamanhos = new Array(urls.length).fill(0);
+          var metas = new Array(urls.length).fill(null);
           var faltantes = [];
           urls.forEach(function (u, i) {
-            var n = indice.get(chaveIndice(cacheNome, u));
-            if (n > 0) tamanhos[i] = n;
+            var meta = indice.get(chaveIndice(cacheNome, u));
+            if (meta && meta.b > 0) { tamanhos[i] = meta.b; metas[i] = meta; }
             else faltantes.push(i);
           });
           return Promise.all(faltantes.map(function (i) {
@@ -711,13 +795,22 @@
             }).catch(function () { return 0; }).then(function (n) {
               tamanhos[i] = n;
               if (n > 0) {
-                indice.set(chaveIndice(cacheNome, urls[i]), n);
+                /* Preserva adoção prévia (livro/capítulo/marcado
+                   com b ainda 0): reconciliar não desprotege. */
+                var previa = indice.get(chaveIndice(cacheNome, urls[i]));
+                metas[i] = { b: n,
+                  l: previa ? previa.l : null,
+                  c: previa ? previa.c : null,
+                  m: previa ? !!previa.m : false,
+                  u: previa ? previa.u || 0 : 0 };
+                indice.set(chaveIndice(cacheNome, urls[i]), metas[i]);
                 mudou = true;
               }
             });
           })).then(function () {
             if (mudou) agendarPersistirIndice();
             return { cache: c, keys: keys, urls: urls, tamanhos: tamanhos,
+              metas: metas,
               total: tamanhos.reduce(function (x, n) { return x + n; }, 0) };
           });
         });
@@ -728,32 +821,54 @@
     var agora = Date.now();
     if (!forcar && agora - ultimaPodaCache < 60000) return Promise.resolve();
     ultimaPodaCache = agora;
-    return reconciliarCacheAudio(AUDIO_CACHE).then(function (info) {
-      var total = info.total;
+    /* Teto é do conjunto v2+legado (é assim que o espaço é
+       contado): podar só o v2 deixava o legado estourando o
+       teto para sempre e a preparação recusando sem saída. */
+    return Promise.all([reconciliarCacheAudio(AUDIO_CACHE),
+      reconciliarCacheAudio(AUDIO_CACHE_LEGADO)]).then(function (partes) {
+      var entradas = [];
+      partes.forEach(function (info, p) {
+        var nome = p === 0 ? AUDIO_CACHE : AUDIO_CACHE_LEGADO;
+        info.keys.forEach(function (_, i) {
+          entradas.push({ info: info, nome: nome, i: i,
+            nivel: nivelProtecaoCache(info.metas[i]),
+            u: (info.metas[i] && info.metas[i].u) || 0,
+            bytes: info.tamanhos[i] || 0 });
+        });
+      });
+      var total = entradas.reduce(function (x, e) {
+        return x + e.bytes;
+      }, 0);
+      /* LRU com proteção: menos usado primeiro, protegido por
+         último e o nível 3 (tocando/preparando) nunca. */
+      entradas.sort(function (a, b) {
+        if (a.nivel !== b.nivel) return a.nivel - b.nivel;
+        return a.u - b.u;
+      });
       var apagar = [];
-      var i = 0;
-      while (i < info.keys.length &&
+      for (var oi = 0; oi < entradas.length &&
           (total > CACHE_MAX_BYTES ||
-           info.keys.length - apagar.length > CACHE_MAX_ITENS)) {
-        total -= info.tamanhos[i];
-        apagar.push(i);
-        i++;
+           entradas.length - apagar.length > CACHE_MAX_ITENS); oi++) {
+        var e = entradas[oi];
+        if (e.nivel >= 3) continue;
+        total -= e.bytes;
+        apagar.push(e);
       }
       if (!apagar.length) return null;
       return carregarIndiceTamanhos().then(function (indice) {
-        apagar.forEach(function (idx) {
-          indice.delete(chaveIndice(AUDIO_CACHE, info.urls[idx]));
+        apagar.forEach(function (e) {
+          indice.delete(chaveIndice(e.nome, e.info.urls[e.i]));
         });
         agendarPersistirIndice();
-        return Promise.all(apagar.map(function (idx) {
-          return info.cache.delete(info.keys[idx]);
+        return Promise.all(apagar.map(function (e) {
+          return e.info.cache.delete(e.info.keys[e.i]);
         }));
       });
     }).catch(function () {});
   }
   /* Grava e CONFIRMA: resolve true só se o áudio ficou guardado.
      Quota cheia poda e tenta uma vez; falhou, quem chamou sabe. */
-  function audioCacheGravar(chave, blob) {
+  function audioCacheGravar(chave, blob, metaExtra) {
     if (!self.caches || !blob || !blob.size) return Promise.resolve(false);
     var url = '/__audio/' + encodeURIComponent(chave);
     function tentar() {
@@ -765,13 +880,27 @@
       }).then(function () {
         // Índice é metadado: falhar nele não desfaz o áudio guardado
         // (a reconciliação relê o header depois).
-        return registrarTamanhoCache(AUDIO_CACHE, url, blob.size);
+        return registrarTamanhoCache(AUDIO_CACHE, url, blob.size, metaExtra);
       }).then(function () { return true; });
     }
     return tentar().catch(function () {
       return podarAudioCache(true).then(tentar).catch(function () { return false; });
     }).then(function (ok) {
-      if (ok) podarAudioCache(false);
+      if (ok) {
+        /* Throttle de 60s não pode deixar geração rápida (online)
+           estourar itens/bytes entre podas: índice já diz se
+           passou do teto, aí poda na hora. */
+        var excesso = false;
+        if (indiceTamanhos) {
+          if (indiceTamanhos.size > CACHE_MAX_ITENS) excesso = true;
+          else {
+            var soma = 0;
+            indiceTamanhos.forEach(function (m) { soma += m.b || 0; });
+            excesso = soma > CACHE_MAX_BYTES;
+          }
+        }
+        podarAudioCache(excesso);
+      }
       return ok;
     });
   }
@@ -1375,6 +1504,14 @@
       return true;
     });
     origens.forEach(function (origem) {
+      /* Marca o item ANTES de abortar: sem isso o catch via
+         AbortError como falha transitória e o retry ressuscitava
+         a síntese cancelada (cancelar preparação online gerava
+         os trechos em voo de novo). */
+      var emVoo = onlineEmVoo[origem];
+      if (emVoo) emVoo.forEach(function (item) {
+        item.canceladoOnline = true;
+      });
       var conjunto = onlineAbortos[origem];
       if (conjunto) conjunto.forEach(function (c) { try { c.abort(); } catch (e) {} });
     });
@@ -1384,11 +1521,16 @@
     var conjunto = onlineAbortos[item.origem] ||
       (onlineAbortos[item.origem] = new Set());
     if (controle) conjunto.add(controle);
+    var emVoo = onlineEmVoo[item.origem] ||
+      (onlineEmVoo[item.origem] = new Set());
+    emVoo.add(item);
     var limiteMs = Math.min(30000, 12000 + item.text.length * 12);
     var timer = controle ? setTimeout(function () { controle.abort(); }, limiteMs) : null;
     function limpar() {
       if (timer) clearTimeout(timer);
       if (controle) conjunto.delete(controle);
+      /* emVoo só sai no fim (inclusive espera do retry): cancelar
+         durante a espera precisa marcar o item. */
     }
     return fetch('/.netlify/functions/tts-rapido', {
       method: 'POST',
@@ -1414,14 +1556,27 @@
       return blob;
     }).catch(function (e) {
       limpar();
-      var cancelada = e && (e.name === 'AbortError') &&
-        item.origem !== 'play' && tentativa > 0;
-      if (tentativa === 0 && !/limite do servidor|cancelada/i.test(
+      var cancelada = item.canceladoOnline ||
+        (e && (e.name === 'AbortError') &&
+        item.origem !== 'play' && tentativa > 0);
+      if (tentativa === 0 && !cancelada &&
+          !/limite do servidor|cancelada/i.test(
           String((e && e.message) || '')) && onlineRapidoPermitido()) {
         return new Promise(function (resolve) { setTimeout(resolve, 700); })
-          .then(function () { return executarOnline(item, 1); });
+          .then(function () {
+            if (item.canceladoOnline) {
+              throw new Error('Síntese cancelada.');
+            }
+            return executarOnline(item, 1);
+          });
       }
       throw cancelada ? new Error('Síntese cancelada.') : e;
+    }).then(function (blob) {
+      emVoo.delete(item);
+      return blob;
+    }, function (e) {
+      emVoo.delete(item);
+      throw e;
     });
   }
   function sintetizarNeural(id, text, speed, opcoes) {
@@ -1449,9 +1604,18 @@
      não fingir sucesso. RTF só de motor quente, sem fila/cache. */
   function neuralBlob(cap, fra, pedaco, text, vozId, opcoes) {
     opcoes = opcoes || {};
-    var assada = velocidadeAssada();
+    /* Preparação gera na velocidade assada DO JOB (persistida no
+       checkpoint): trocar a velocidade no meio/após reload não
+       muda a chave do cache nem ressintetiza o já guardado. */
+    var assada = typeof opcoes.assada === 'number'
+      ? opcoes.assada : velocidadeAssada();
     var key = vozId + '|' + assada.toFixed(2) + '|' + text;
     if (neuralCache.has(key)) return neuralCache.get(key);
+    function metaCacheAtual() {
+      return { livroId: opcoes.livroId != null ? opcoes.livroId
+          : (state.bookId != null ? state.bookId : (book ? book.id : null)),
+        capitulo: cap, marcado: !!opcoes.marcado };
+    }
     var promise = Promise.all([
       chaveColab(vozId, text), chaveAudio(vozId, assada, text),
       assada !== 1 ? chaveAudio(vozId, 1, text) : Promise.resolve('')
@@ -1460,11 +1624,15 @@
       return audioCacheLerChave(AUDIO_CACHE, chaveColabAtual).then(function (colab) {
         if (colab && colab.size) {
           colab.__rateBase = 1; colab.__cacheOk = true; colab.__colab = true;
+          colab.__cacheHit = true;
+          adotarMetaCache(AUDIO_CACHE, chaveColabAtual, metaCacheAtual());
           return colab;
         }
         return audioCacheLerChave(AUDIO_CACHE, chaveAtual).then(function (guardado) {
           if (guardado && guardado.size) {
             guardado.__rateBase = assada; guardado.__cacheOk = true;
+            guardado.__cacheHit = true;
+            adotarMetaCache(AUDIO_CACHE, chaveAtual, metaCacheAtual());
             return guardado;
           }
           var lerUm = chaveUm
@@ -1472,7 +1640,8 @@
             : Promise.resolve(null);
           return lerUm.then(function (aUm) {
             if (aUm && aUm.size) {
-              aUm.__rateBase = 1; aUm.__cacheOk = true;
+              aUm.__rateBase = 1; aUm.__cacheOk = true; aUm.__cacheHit = true;
+              adotarMetaCache(AUDIO_CACHE, chaveUm, metaCacheAtual());
               return aUm;
             }
             var legado = hashTexto(vozId + '|' + assada.toFixed(2) + '|' + text);
@@ -1481,14 +1650,16 @@
               .then(function (velho) {
                 if (velho && velho.size) {
                   velho.__rateBase = assada; velho.__cacheOk = true;
-                  audioCacheGravar(chaveAtual, velho); // migra p/ v2
+                  velho.__cacheHit = true;
+                  audioCacheGravar(chaveAtual, velho, metaCacheAtual()); // migra p/ v2
                   return velho;
                 }
                 return audioCacheLerChave(AUDIO_CACHE_LEGADO, legadoUm)
                   .then(function (velhoUm) {
                     if (velhoUm && velhoUm.size) {
                       velhoUm.__rateBase = 1; velhoUm.__cacheOk = true;
-                      audioCacheGravar(chaveColabAtual, velhoUm);
+                      velhoUm.__cacheHit = true;
+                      audioCacheGravar(chaveColabAtual, velhoUm, metaCacheAtual());
                       return velhoUm;
                     }
                     var motor = motorKey(vozId);
@@ -1510,7 +1681,8 @@
                           warmNeuralMotors[motor] = true;
                         }
                         blob.__rateBase = assada;
-                        var gravar = audioCacheGravar(chaveAtual, blob);
+                        blob.__cacheHit = false;
+                        var gravar = audioCacheGravar(chaveAtual, blob, metaCacheAtual());
                         if (opcoes.origem === 'pregerar' ||
                             opcoes.origem === 'aquecer') {
                           return gravar.then(function (ok) {
@@ -2414,6 +2586,809 @@
     }).catch(function () { return false; });
   }
 
+  /* ================================================================== *
+   * Preparação visível (pré-geração com loading de verdade)
+   *
+   * Samuel pediu: tocar em preparar, ver o processo rodando com
+   * progresso real e depois ouvir tudo sem espera. Um job por vez,
+   * capítulo / livro / janela de ~4 min separados, com:
+   *  - progresso real por trecho (pedaço), frase e caractere;
+   *  - ETA pelo ritmo medido neste aparelho (EMA do tempo entre
+   *    trechos concluídos; acerto de cache entra no ritmo, porque
+   *    é assim que a barra anda de verdade);
+   *  - pausar/continuar/cancelar sem quebrar a fila do play
+   *    (prioridade 0: o trecho tocando, prioridade 2, sempre fura);
+   *  - ouvir parcial: com 30s prontos já dá para ouvir e a janela
+   *    continua preparando em fundo;
+   *  - checkpoint persistido: reload no meio retoma sozinho e a
+   *    conferência de cache pula o que já ficou guardado;
+   *  - voz escolhida de verdade (Dora/Sofia/Marina e catálogo):
+   *    voz do navegador nunca entra no lote e falha neural nunca
+   *    vira voz do sistema sem a pessoa escolher;
+   *  - espaço estimado antes (WAV/PCM) com a conta do Opus ao lado
+   *    e poda LRU protegendo atual/marcado (ver índice acima).
+   * ================================================================== */
+  var PRE_KEY = 'audiolivros_pregeracao_v1';
+  var PRE_JANELA_CHARS = 4 * 60 * CHARS_PER_SECOND; // ~4 min de narração
+  var PRE_LIBERA_SEGUNDOS = 30; // ouvir parcial com 30s prontos
+  function bytesPorCharPre(vozId) {
+    /* WAV PCM 24 kHz mono 16 bits = 48 KB/s de áudio; a ~14
+       caracteres/s de narração, ≈3.430 B/char. MP3 online ≈430.
+       Opus a 32 kbps seria ≈286 B/char (~12× menos), mas codificar
+       em lote no navegador (WebCodecs + mux WebM/Ogg) ainda não é
+       confiável em todo aparelho e o <audio> de alguns navegadores
+       não toca Opus: fica a conta visível, o formato segue WAV. */
+    return isOnlineRapida(vozId) ? 430 : 3430;
+  }
+  function bytesPorCharOpus(vozId) {
+    return isOnlineRapida(vozId) ? 430 : 286;
+  }
+  function vozCatalogoPre(id) {
+    return isOnlineRapida(id) ||
+      !!(A.KokoroVoices && A.KokoroVoices.isKokoro(id)) ||
+      !!(A.PiperVoices && A.PiperVoices.isNeural(id));
+  }
+  function motivoVozPre(id) {
+    if (!vozCatalogoPre(id)) {
+      return 'A voz do navegador não entra na preparação em lote. ' +
+        'Escolha Dora, Sofia, Marina ou outra voz do catálogo em Vozes.';
+    }
+    if (isOnlineRapida(id) && !onlineRapidoPermitido()) {
+      return 'Ligue o processamento rápido online em Vozes antes de preparar.';
+    }
+    if (!vozCatalogoBaixada(id)) {
+      return 'Baixe ' + nomeVozCatalogo(id) +
+        ' em Vozes antes de preparar o áudio.';
+    }
+    return '';
+  }
+  /* Voz do lote é a ESCOLHIDA (ou a do checkpoint retomado), nunca
+     fallback temporário nem navegador: preparar com outra voz
+     encheria o cache de áudio que a pessoa não pediu. */
+  function resolverVozPre(explicita) {
+    var id = explicita || vozEscolhidaId();
+    var motivo = motivoVozPre(id);
+    if (motivo) throw new Error(motivo);
+    return id;
+  }
+  function montarTarefasPre(livro, escopo, capituloAlvo, fraseInicio, vozId) {
+    if (!livro || livro.id == null || !A.DB) {
+      return Promise.reject(new Error('Livro indisponível para preparar.'));
+    }
+    return A.DB.getChapters(livro.id).then(function (lista) {
+      lista = lista || [];
+      var normalize = A.Text ? A.Text.normalizeForSpeech
+        : function (t) { return t; };
+      var tarefas = [];
+      var frasesVistas = {};
+      function empurrar(cap, titulo, fra, frase) {
+        var texto = normalize(frase);
+        if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return 0;
+        var chars = 0;
+        splitNeuralText(texto, vozId).forEach(function (pedaco, q) {
+          tarefas.push({ cap: cap, capTitulo: titulo || '', fra: fra,
+            pedaco: q, texto: pedaco, jaGuardado: false });
+          chars += pedaco.length;
+        });
+        if (chars) frasesVistas[cap + ':' + fra] = true;
+        return chars;
+      }
+      if (escopo === 'janela') {
+        var cap0 = clamp(capituloAlvo || 0, 0, Math.max(0, lista.length - 1));
+        var fra0 = Math.max(0, fraseInicio || 0);
+        var acumulado = 0;
+        for (var c = cap0; c < lista.length && acumulado < PRE_JANELA_CHARS; c++) {
+          var frasesJ = lista[c].frases || [];
+          for (var f = c === cap0 ? fra0 : 0;
+               f < frasesJ.length && acumulado < PRE_JANELA_CHARS; f++) {
+            acumulado += empurrar(c, lista[c].titulo, f, frasesJ[f]);
+          }
+        }
+      } else {
+        lista.forEach(function (capitulo, i) {
+          if (escopo === 'capitulo' && i !== capituloAlvo) return;
+          (capitulo.frases || []).forEach(function (frase, f) {
+            empurrar(i, capitulo.titulo, f, frase);
+          });
+        });
+      }
+      tarefas.forEach(function (t, i) { t.indice = i; });
+      var totalChars = tarefas.reduce(function (x, t) {
+        return x + t.texto.length;
+      }, 0);
+      return { tarefas: tarefas, totalChars: totalChars,
+        totalFrases: Object.keys(frasesVistas).length,
+        totalCapitulos: lista.length };
+    });
+  }
+  /* Chaves completas já guardadas (todas as variantes que o play
+     aceita: Colab, velocidade assada, 1× e legado v1). Conferir
+     pelo conjunto de URLs do cache, sem ler blob nenhum. */
+  function chavesGuardadasPre() {
+    if (!self.caches) return Promise.resolve(new Set());
+    return Promise.all([reconciliarCacheAudio(AUDIO_CACHE),
+      reconciliarCacheAudio(AUDIO_CACHE_LEGADO)]).then(function (partes) {
+      var conjunto = new Set();
+      partes.forEach(function (info, idx) {
+        var prefixo = idx === 0 ? 'v2|' : 'v1|';
+        info.urls.forEach(function (u) {
+          var marca = '/__audio/';
+          var pos = u.indexOf(marca);
+          if (pos < 0) return;
+          try {
+            conjunto.add(prefixo +
+              decodeURIComponent(u.slice(pos + marca.length)));
+          } catch (e) {}
+        });
+      });
+      return conjunto;
+    }).catch(function () { return new Set(); });
+  }
+  function tarefaGuardadaPre(tarefa, vozId, assada, conjunto) {
+    return Promise.all([
+      chaveColab(vozId, tarefa.texto),
+      chaveAudio(vozId, assada, tarefa.texto),
+      assada !== 1 ? chaveAudio(vozId, 1, tarefa.texto)
+        : Promise.resolve('')
+    ]).then(function (chaves) {
+      /* Devolve ONDE achou: quem confere adota o metadado
+         (livro/capítulo/marcado) e o LRU protege o escopo. */
+      for (var i = 0; i < chaves.length; i++) {
+        if (chaves[i] && conjunto.has('v2|' + chaves[i])) {
+          return { cacheNome: AUDIO_CACHE, chave: chaves[i] };
+        }
+      }
+      var legado = hashTexto(vozId + '|' + assada.toFixed(2) + '|' +
+        tarefa.texto);
+      var legadoUm = hashTexto(vozId + '|1.00|' + tarefa.texto);
+      if (conjunto.has('v1|' + legado)) {
+        return { cacheNome: AUDIO_CACHE_LEGADO, chave: legado };
+      }
+      if (conjunto.has('v1|' + legadoUm)) {
+        return { cacheNome: AUDIO_CACHE_LEGADO, chave: legadoUm };
+      }
+      return null;
+    });
+  }
+  function conferirGuardadasPre(tarefas, vozId, assada, aoAndar, adotar) {
+    return chavesGuardadasPre().then(function (conjunto) {
+      var indice = 0;
+      function lote() {
+        var fatia = tarefas.slice(indice, indice + 40);
+        if (!fatia.length) return Promise.resolve(tarefas);
+        indice += fatia.length;
+        return Promise.all(fatia.map(function (t) {
+          return tarefaGuardadaPre(t, vozId, assada, conjunto)
+            .then(function (achado) {
+              t.jaGuardado = !!achado;
+              if (achado && adotar) {
+                return adotarMetaCache(achado.cacheNome, achado.chave,
+                  adotar(t));
+              }
+            });
+        })).then(function () {
+          if (aoAndar && aoAndar(indice, tarefas.length) === false) {
+            return tarefas; // cancelado/pausado no meio: para aqui
+          }
+          return lote();
+        });
+      }
+      return lote();
+    });
+  }
+  function resumoTarefasPre(montado, vozId) {
+    var guardados = montado.tarefas.filter(function (t) {
+      return t.jaGuardado;
+    });
+    var charsGuardados = guardados.reduce(function (x, t) {
+      return x + t.texto.length;
+    }, 0);
+    var charsNovos = montado.totalChars - charsGuardados;
+    return {
+      totalPedacos: montado.tarefas.length,
+      totalFrases: montado.totalFrases,
+      totalChars: montado.totalChars,
+      jaGuardadosPedacos: guardados.length,
+      faltamPedacos: montado.tarefas.length - guardados.length,
+      bytesEstimados: montado.totalChars * bytesPorCharPre(vozId),
+      bytesNovosEstimados: charsNovos * bytesPorCharPre(vozId),
+      bytesEstimadosOpus: montado.totalChars * bytesPorCharOpus(vozId)
+    };
+  }
+  /* Estimativa honesta antes de começar: trechos/frases, quanto já
+     está guardado (pula), espaço novo estimado e se cabe no teto
+     do cache sem apagar o protegido. Voz fora do lote não bloqueia
+     a conta: volta pronta=false com o motivo. */
+  function estimarPreGeracao(livro, escopo, opcoes) {
+    opcoes = opcoes || {};
+    escopo = escopo === 'livro' || escopo === 'janela' ? escopo : 'capitulo';
+    var capituloAlvo = typeof opcoes.capitulo === 'number' ? opcoes.capitulo
+      : livro && typeof livro.capituloAtual === 'number'
+        ? livro.capituloAtual : state.capitulo || 0;
+    var fraseInicio = typeof opcoes.frase === 'number' ? opcoes.frase
+      : livro && typeof livro.fraseAtual === 'number'
+        ? livro.fraseAtual : state.frase || 0;
+    var vozId = opcoes.vozId || vozEscolhidaId();
+    var motivo = motivoVozPre(vozId);
+    var vozParaConta = vozCatalogoPre(vozId) ? vozId : 'kokoro:dora';
+    var chaveCache = [livro && livro.id, escopo, capituloAlvo, fraseInicio,
+      vozId, velocidadeAssada().toFixed(2)].join('|');
+    if (!opcoes.forcar && preEstimativaCache &&
+        preEstimativaCache.chave === chaveCache &&
+        Date.now() - preEstimativaCache.em < 60000) {
+      return Promise.resolve(preEstimativaCache.valor);
+    }
+    return montarTarefasPre(livro, escopo, capituloAlvo, fraseInicio,
+      vozParaConta).then(function (montado) {
+      return conferirGuardadasPre(montado.tarefas, vozParaConta,
+        velocidadeAssada(), null, function (t) {
+          return { livroId: livro && livro.id, capitulo: t.cap };
+        }).then(function () {
+        return Player.espacoAudioCache().then(function (espaco) {
+          var resumo = resumoTarefasPre(montado, vozParaConta);
+          var valor = Object.assign({
+            escopo: escopo, capitulo: capituloAlvo, frase: fraseInicio,
+            livroId: livro && livro.id, titulo: (livro && livro.titulo) || '',
+            vozId: vozId,
+            vozNome: vozCatalogoPre(vozId) ? nomeVozCatalogo(vozId)
+              : 'Voz do navegador',
+            pronta: !motivo, motivo: motivo,
+            online: isOnlineRapida(vozId),
+            espacoBytes: espaco.bytes, espacoItens: espaco.itens,
+            tetoBytes: espaco.tetoBytes,
+            protegidosBytes: espaco.protegidosBytes || 0,
+            /* Cabe se couber direto OU podando o não-protegido
+               (LRU): cache cheio de áudio velho não bloqueia. */
+            cabe: resumo.bytesEstimados <= espaco.tetoBytes &&
+              (espaco.bytes + resumo.bytesNovosEstimados <=
+                espaco.tetoBytes ||
+               (espaco.protegidosBytes || 0) +
+                 resumo.bytesNovosEstimados <= espaco.tetoBytes),
+            avisoTermico: !isOnlineRapida(vozId) && escopo === 'livro'
+              ? 'Gerar o livro inteiro no aparelho esquenta e gasta ' +
+                'bateria: melhor na tomada, ou prepare capítulo/janela.'
+              : ''
+          }, resumo);
+          preEstimativaCache = { chave: chaveCache, em: Date.now(),
+            valor: valor };
+          return valor;
+        });
+      });
+    });
+  }
+  function tempoAtivoPre(job) {
+    return job.tempoAtivoMs +
+      (job.ativoDesde ? Date.now() - job.ativoDesde : 0);
+  }
+  function snapshotPre(job) {
+    if (!job) return null;
+    var totalChars = job.totalChars || 0;
+    var feitosChars = Math.min(job.feitosChars || 0, totalChars);
+    var restantesChars = Math.max(0, totalChars - feitosChars);
+    var eta = null;
+    if (job.status === 'pronto') eta = 0;
+    else if (job.emaMsPorChar > 0 && job.feitosPedacos >= 2 &&
+             restantesChars > 0) {
+      eta = Math.round(restantesChars * job.emaMsPorChar / 1000);
+    }
+    /* Parcial pronto é CONTÍGUO do início do escopo: trecho
+       guardado no meio do capítulo não libera ouvir daqui. */
+    var segundosProntos = Math.floor(
+      (job.contiguoChars || 0) / CHARS_PER_SECOND);
+    return {
+      id: job.id, livroId: job.livroId, titulo: job.titulo || '',
+      escopo: job.escopo, capitulo: job.capitulo, frase: job.frase || 0,
+      capituloTitulo: job.atual ? job.atual.capTitulo || '' : '',
+      vozId: job.vozId, vozNome: job.vozNome, online: !!job.online,
+      assada: typeof job.assada === 'number' ? job.assada : null,
+      status: job.status, fase: job.fase || '',
+      percentual: totalChars
+        ? Math.min(100, Math.floor(feitosChars / totalChars * 100))
+        : job.status === 'pronto' ? 100 : 0,
+      feitosPedacos: job.feitosPedacos || 0,
+      totalPedacos: job.totalPedacos || 0,
+      feitosFrases: job.feitosFrases || 0,
+      totalFrases: job.totalFrases || 0,
+      feitosChars: feitosChars, totalChars: totalChars,
+      cacheHits: job.cacheHits || 0, gerados: job.gerados || 0,
+      jaGuardadosPedacos: job.jaGuardadosPedacos || 0,
+      atual: job.atual ? { capitulo: job.atual.cap,
+        capituloTitulo: job.atual.capTitulo || '', frase: job.atual.fra,
+        pedaco: job.atual.pedaco } : null,
+      emVoo: job.emVoo || 0,
+      etaSegundos: eta,
+      ritmoCharsPorSegundo: job.emaMsPorChar > 0
+        ? Math.round(1000 / job.emaMsPorChar * 10) / 10 : null,
+      decorridoSegundos: Math.round(tempoAtivoPre(job) / 1000),
+      segundosProntos: segundosProntos,
+      prontoParcial: job.status === 'pronto' ||
+        segundosProntos >= PRE_LIBERA_SEGUNDOS,
+      bytesEstimados: job.bytesEstimados || 0,
+      bytesNovosEstimados: job.bytesNovosEstimados || 0,
+      bytesEstimadosOpus: job.bytesEstimadosOpus || 0,
+      bytesGerados: job.bytesGerados || 0,
+      espacoBytes: job.espacoBytes || 0,
+      tetoBytes: job.tetoBytes || CACHE_MAX_BYTES,
+      marcado: !!job.marcado,
+      erro: job.erro ? String(job.erro.message || job.erro) : '',
+      iniciadoEm: job.iniciadoEm || 0,
+      atualizadoEm: job.atualizadoEm || 0,
+      concluidoEm: job.concluidoEm || 0,
+      retomavel: job.status === 'pausado' ||
+        job.status === 'interrompido' || job.status === 'cancelado' ||
+        job.status === 'erro'
+    };
+  }
+  function persistirPre(job, forcar) {
+    if (!job) return;
+    var agora = Date.now();
+    if (!forcar && agora - (job.persistidoEm || 0) < 1000) return;
+    job.persistidoEm = agora;
+    job.atualizadoEm = agora;
+    var snap = snapshotPre(job);
+    /* Checkpoint: o que basta para retomar após reload. O status
+       salvo de um job rodando é 'gerando': se a página morrer, na
+       volta ele vira 'interrompido' e retoma conferindo o cache. */
+    var salvo = Object.assign({}, snap, {
+      status: job.status === 'conferindo' || job.status === 'preparando'
+        ? 'gerando' : job.status === 'cancelando' ? 'cancelado'
+        : job.status,
+      tempoAtivoMs: tempoAtivoPre(job)
+    });
+    prePersistida = salvo;
+    try { localStorage.setItem(PRE_KEY, JSON.stringify(salvo)); }
+    catch (e) {}
+  }
+  function carregarPrePersistida() {
+    if (prePersistida) return prePersistida;
+    try {
+      var bruto = localStorage.getItem(PRE_KEY);
+      if (!bruto) return null;
+      var dados = JSON.parse(bruto);
+      if (!dados || dados.livroId == null || !dados.escopo) return null;
+      if (dados.status === 'gerando') dados.status = 'interrompido';
+      prePersistida = dados;
+      return dados;
+    } catch (e) { return null; }
+  }
+  function snapshotPreAtual() {
+    if (preJob) return snapshotPre(preJob);
+    var salvo = carregarPrePersistida();
+    return salvo ? Object.assign({}, salvo, {
+      retomavel: salvo.status === 'pausado' ||
+        salvo.status === 'interrompido' || salvo.status === 'cancelado' ||
+        salvo.status === 'erro',
+      prontoParcial: salvo.status === 'pronto' ||
+        (salvo.segundosProntos || 0) >= PRE_LIBERA_SEGUNDOS
+    }) : null;
+  }
+  function emitirPre(job, forcar) {
+    var agora = Date.now();
+    if (!forcar && agora - (job.emitidoEm || 0) < 250) return;
+    job.emitidoEm = agora;
+    job.atualizadoEm = agora;
+    var snap = snapshotPre(job);
+    state.preGeracao = snap;
+    (job.ouvintes || []).forEach(function (fn) {
+      try { fn(snap.feitosChars, snap.totalChars, snap); } catch (e) {}
+    });
+    emit();
+  }
+  function ligarTickerPre(job) {
+    if (preTicker) clearInterval(preTicker);
+    preTicker = setInterval(function () {
+      if (preJob !== job || job.status === 'pausado' ||
+          job.status === 'pronto' || job.status === 'cancelado' ||
+          job.status === 'erro') {
+        clearInterval(preTicker);
+        preTicker = null;
+        return;
+      }
+      emitirPre(job, true);
+      persistirPre(job, false);
+    }, 1000);
+  }
+  function contabilizarPre(job, tarefa, cacheHit, bytes) {
+    job.feitosPedacos++;
+    job.feitosChars += tarefa.texto.length;
+    if (cacheHit) job.cacheHits++;
+    else { job.gerados++; job.bytesGerados += bytes || 0; }
+    var chaveFrase = tarefa.cap + ':' + tarefa.fra;
+    if (job.frasesRestantes[chaveFrase] != null) {
+      job.frasesRestantes[chaveFrase]--;
+      if (job.frasesRestantes[chaveFrase] <= 0) job.feitosFrases++;
+    }
+    if (typeof tarefa.indice === 'number' && job.feitosIndices) {
+      job.feitosIndices.add(tarefa.indice);
+      while (job.feitosIndices.has(job.contiguoIndice || 0)) {
+        var tCont = job.tarefas[job.contiguoIndice || 0];
+        job.contiguoChars = (job.contiguoChars || 0) +
+          (tCont ? tCont.texto.length : 0);
+        job.contiguoIndice = (job.contiguoIndice || 0) + 1;
+      }
+    }
+    /* Ritmo medido SÓ da síntese: tempo ativo entre trechos
+       gerados por caractere, média móvel. Acerto de cache não
+       entra (anda instantâneo e faria o ETA prometer 0s para o
+       que ainda falta sintetizar); o primeiro trecho gerado
+       (aquecimento do motor + conferência) também não entra. */
+    if (!cacheHit) {
+      var ativo = tempoAtivoPre(job);
+      if (job.ultimoFeitoAtivoEm != null && tarefa.texto.length > 0) {
+        var dt = Math.max(1, ativo - job.ultimoFeitoAtivoEm);
+        var amostra = dt / tarefa.texto.length;
+        if (amostra > 0 && amostra < 1000) {
+          job.emaMsPorChar = job.emaMsPorChar > 0
+            ? job.emaMsPorChar * 0.6 + amostra * 0.4 : amostra;
+        }
+      }
+      job.ultimoFeitoAtivoEm = ativo;
+    }
+    persistirPre(job, false);
+    emitirPre(job, false);
+  }
+  function esperarSePausadoPre(job) {
+    if (!job.pausado || job.cancelado || job.erro) {
+      return Promise.resolve();
+    }
+    if (!job.espera) {
+      job.espera = new Promise(function (resolve) {
+        job.liberarEspera = resolve;
+      });
+    }
+    return job.espera.then(function () {
+      job.espera = null;
+      job.liberarEspera = null;
+    });
+  }
+  function liberarEsperaPre(job) {
+    if (job.liberarEspera) job.liberarEspera();
+  }
+  function executarPre(job) {
+    job.fase = 'conferindo';
+    job.status = job.pausado ? 'pausado' : 'conferindo';
+    emitirPre(job, true);
+    return montarTarefasPre(job.livro, job.escopo, job.capitulo,
+      job.frase, job.vozId).then(function (montado) {
+      job.tarefas = montado.tarefas;
+      job.totalChars = montado.totalChars;
+      job.totalFrases = montado.totalFrases;
+      job.totalPedacos = montado.tarefas.length;
+      job.frasesRestantes = {};
+      montado.tarefas.forEach(function (t) {
+        var k = t.cap + ':' + t.fra;
+        job.frasesRestantes[k] = (job.frasesRestantes[k] || 0) + 1;
+      });
+      if (!montado.tarefas.length) {
+        throw new Error('Não há texto para preparar neste escopo.');
+      }
+      emitirPre(job, true);
+      persistirPre(job, true);
+      /* Conferência em lotes: o que já está guardado conta como
+         feito na hora (cache skip visível) e não sintetiza de novo. */
+      var conferidas = 0;
+      var conjuntoGuardadas = null;
+      function conferirLote() {
+        if (job.cancelado || job.erro) return Promise.resolve();
+        return esperarSePausadoPre(job).then(function () {
+          if (job.cancelado || job.erro) return null;
+          var fatia = job.tarefas.slice(conferidas, conferidas + 40);
+          if (!fatia.length) return null;
+          conferidas += fatia.length;
+          var carregarConjunto = conjuntoGuardadas
+            ? Promise.resolve(conjuntoGuardadas)
+            : chavesGuardadasPre().then(function (conjunto) {
+                conjuntoGuardadas = conjunto;
+                return conjunto;
+              });
+          return carregarConjunto.then(function (conjunto) {
+            return Promise.all(fatia.map(function (t) {
+              return tarefaGuardadaPre(t, job.vozId, job.assada, conjunto)
+                .then(function (achado) {
+                  t.jaGuardado = !!achado;
+                  if (achado) {
+                    return adotarMetaCache(achado.cacheNome,
+                      achado.chave, { livroId: job.livroId,
+                        capitulo: t.cap, marcado: job.marcado });
+                  }
+                });
+            }));
+          }).then(function () {
+            fatia.forEach(function (t) {
+              if (t.jaGuardado) {
+                job.jaGuardadosPedacos++;
+                contabilizarPre(job, t, true, 0);
+              }
+            });
+            emitirPre(job, false);
+            return conferirLote();
+          });
+        });
+      }
+      return conferirLote();
+    }).then(function () {
+      if (job.cancelado || job.erro) return null;
+      var resumo = resumoTarefasPre({ tarefas: job.tarefas,
+        totalChars: job.totalChars, totalFrases: job.totalFrases },
+        job.vozId);
+      job.bytesEstimados = resumo.bytesEstimados;
+      job.bytesNovosEstimados = resumo.bytesNovosEstimados;
+      job.bytesEstimadosOpus = resumo.bytesEstimadosOpus;
+      return Player.espacoAudioCache().then(function (espaco) {
+        job.espacoBytes = espaco.bytes;
+        job.tetoBytes = espaco.tetoBytes;
+        if (job.bytesEstimados > espaco.tetoBytes) {
+          throw new Error('Não cabe neste aparelho: são cerca de ' +
+            Math.round(job.bytesEstimados / 1048576) +
+            ' MB de áudio e o limite do cache é ' +
+            Math.round(espaco.tetoBytes / 1048576) +
+            ' MB. Prepare o capítulo ou a janela.');
+        }
+        /* Cache cheio de não-protegido não bloqueia: a poda LRU
+           abre espaço durante a geração (protegido nunca sai). */
+        if (espaco.bytes + job.bytesNovosEstimados > espaco.tetoBytes &&
+            (espaco.protegidosBytes || 0) + job.bytesNovosEstimados >
+              espaco.tetoBytes) {
+          throw new Error('Não cabe agora: faltam cerca de ' +
+            Math.round(job.bytesNovosEstimados / 1048576) +
+            ' MB novos e o cache já usa ' +
+            Math.round(espaco.bytes / 1048576) + ' MB de ' +
+            Math.round(espaco.tetoBytes / 1048576) +
+            ' MB. Apague áudios guardados em Vozes ou prepare só ' +
+            'o capítulo/janela.');
+        }
+        job.fase = 'gerando';
+        job.status = job.pausado ? 'pausado' : 'gerando';
+        emitirPre(job, true);
+        persistirPre(job, true);
+        var faltantes = job.tarefas.filter(function (t) {
+          return !t.jaGuardado;
+        });
+        var indice = 0;
+        var textosVistos = {};
+        var vias = isOnlineRapida(job.vozId) ? 3 : 1;
+        function via() {
+          if (job.cancelado || job.erro || indice >= faltantes.length) {
+            return Promise.resolve();
+          }
+          return esperarSePausadoPre(job).then(function () {
+            if (job.cancelado || job.erro ||
+                indice >= faltantes.length) return null;
+            var t = faltantes[indice++];
+            job.atual = t;
+            job.emVoo++;
+            emitirPre(job, false);
+            var duplicado = !!textosVistos[t.texto];
+            textosVistos[t.texto] = true;
+            return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, job.vozId,
+              { prioridade: 0, origem: 'pregerar', livroId: job.livroId,
+                marcado: job.marcado, assada: job.assada })
+              .then(function (blob) {
+                job.emVoo--;
+                if (blob && blob.__cacheOk === false) {
+                  job.falhasCache++;
+                  throw new Error('O áudio gerado não coube no cache ' +
+                    'deste aparelho.');
+                }
+                contabilizarPre(job, t,
+                  duplicado || !!(blob && blob.__cacheHit),
+                  duplicado ? 0 : blob && blob.size);
+                return via();
+              }).catch(function (e) {
+                job.emVoo = Math.max(0, job.emVoo - 1);
+                if (job.cancelado &&
+                    /cancelada/i.test(String((e && e.message) || ''))) {
+                  return null;
+                }
+                if (!job.erro) {
+                  job.erro = e;
+                  /* Falhou: não seguir gerando o resto em fundo
+                     (outras vias online enfileiradas/em voo). */
+                  cancelQueuedMotors({ origens: ['pregerar'] });
+                }
+                return null;
+              });
+          });
+        }
+        var todas = [];
+        for (var v = 0; v < vias; v++) todas.push(via());
+        return Promise.all(todas);
+      });
+    }).catch(function (e) {
+      if (!job.erro && !job.cancelado) job.erro = e;
+      return null;
+    }).then(function () {
+      job.atual = null;
+      job.emVoo = 0;
+      if (job.ativoDesde) {
+        job.tempoAtivoMs += Date.now() - job.ativoDesde;
+        job.ativoDesde = null;
+      }
+      if (job.cancelado) {
+        job.status = 'cancelado';
+      } else if (job.erro) {
+        job.status = 'erro';
+      } else {
+        job.status = 'pronto';
+        job.concluidoEm = Date.now();
+        job.feitosChars = job.totalChars;
+        job.contiguoChars = job.totalChars;
+      }
+      preGeracaoCancelada = job.status === 'cancelado';
+      persistirPre(job, true);
+      emitirPre(job, true);
+      preEstimativaCache = null;
+      var snap = snapshotPre(job);
+      var resultado = Object.assign({}, snap, {
+        cancelado: job.status === 'cancelado',
+        feitos: snap.feitosChars, total: snap.totalChars,
+        pedacos: snap.totalPedacos, falhasCache: job.falhasCache || 0
+      });
+      if (job.status === 'erro') throw job.erro;
+      return resultado;
+    });
+  }
+  function iniciarPre(livro, escopo, onProgress, opcoes) {
+    opcoes = opcoes || {};
+    escopo = escopo === 'livro' || escopo === 'janela' ? escopo : 'capitulo';
+    if (preJob && (preJob.status === 'gerando' ||
+        preJob.status === 'conferindo' || preJob.status === 'preparando' ||
+        preJob.status === 'pausado' || preJob.status === 'cancelando')) {
+      /* Um job por vez, sem quebrar a fila: quem pede de novo só
+         acompanha o que já está rodando. */
+      if (onProgress) preJob.ouvintes.push(onProgress);
+      emitirPre(preJob, true);
+      return preJob.promise;
+    }
+    var vozId;
+    try { vozId = resolverVozPre(opcoes.vozId); }
+    catch (e) { return Promise.reject(e); }
+    if (!livro || livro.id == null) {
+      return Promise.reject(new Error('Livro indisponível para preparar.'));
+    }
+    var capituloAlvo = typeof opcoes.capitulo === 'number' ? opcoes.capitulo
+      : typeof livro.capituloAtual === 'number' ? livro.capituloAtual
+      : state.bookId != null && String(state.bookId) === String(livro.id)
+        ? state.capitulo || 0 : 0;
+    var fraseInicio = typeof opcoes.frase === 'number' ? opcoes.frase
+      : typeof livro.fraseAtual === 'number' ? livro.fraseAtual : 0;
+    var job = {
+      id: 'pre-' + Date.now().toString(36),
+      livro: livro, livroId: livro.id, titulo: livro.titulo || '',
+      escopo: escopo, capitulo: capituloAlvo, frase: fraseInicio,
+      vozId: vozId, vozNome: nomeVozCatalogo(vozId),
+      online: isOnlineRapida(vozId),
+      assada: typeof opcoes.assada === 'number'
+        ? opcoes.assada : velocidadeAssada(),
+      status: 'preparando', fase: 'preparando',
+      pausado: false, cancelado: false, erro: null,
+      tarefas: [], frasesRestantes: {},
+      totalPedacos: 0, totalFrases: 0, totalChars: 0,
+      feitosPedacos: 0, feitosFrases: 0, feitosChars: 0,
+      cacheHits: 0, gerados: 0, jaGuardadosPedacos: 0,
+      bytesEstimados: 0, bytesNovosEstimados: 0, bytesEstimadosOpus: 0,
+      bytesGerados: 0, espacoBytes: 0, tetoBytes: CACHE_MAX_BYTES,
+      marcado: !!opcoes.marcado,
+      atual: null, emVoo: 0, falhasCache: 0,
+      feitosIndices: new Set(), contiguoIndice: 0, contiguoChars: 0,
+      emaMsPorChar: 0, ultimoFeitoAtivoEm: null,
+      tempoAtivoMs: 0, ativoDesde: Date.now(),
+      iniciadoEm: Date.now(), atualizadoEm: Date.now(), concluidoEm: 0,
+      ouvintes: onProgress ? [onProgress] : [],
+      espera: null, liberarEspera: null, promise: null
+    };
+    preJob = job;
+    preGeracaoCancelada = false;
+    persistirPre(job, true);
+    emitirPre(job, true);
+    ligarTickerPre(job);
+    job.promise = executarPre(job);
+    /* Quem só acompanha pela tela não pode gerar rejeição órfã. */
+    job.promise.catch(function () {});
+    return job.promise;
+  }
+  function pausarPre() {
+    var job = preJob;
+    if (!job || job.pausado || job.cancelado ||
+        (job.status !== 'gerando' && job.status !== 'conferindo' &&
+         job.status !== 'preparando')) {
+      return snapshotPreAtual();
+    }
+    job.pausado = true;
+    job.status = 'pausado';
+    if (job.ativoDesde) {
+      job.tempoAtivoMs += Date.now() - job.ativoDesde;
+      job.ativoDesde = null;
+    }
+    /* Não cancela o trecho em síntese nem a fila do play: o trecho
+       atual termina, entra no cache e as vias esperam aqui. */
+    persistirPre(job, true);
+    emitirPre(job, true);
+    return snapshotPre(job);
+  }
+  function continuarPre(onProgress) {
+    var job = preJob;
+    if (job && job.pausado && !job.cancelado && !job.erro) {
+      if (onProgress) job.ouvintes.push(onProgress);
+      job.pausado = false;
+      job.status = job.fase === 'conferindo' ? 'conferindo' : 'gerando';
+      job.ativoDesde = Date.now();
+      job.ultimoFeitoAtivoEm = tempoAtivoPre(job);
+      liberarEsperaPre(job);
+      persistirPre(job, true);
+      emitirPre(job, true);
+      ligarTickerPre(job);
+      return job.promise;
+    }
+    var salvo = snapshotPreAtual();
+    if (!salvo || !salvo.retomavel) {
+      return Promise.reject(new Error(
+        'Não há preparação para continuar agora.'));
+    }
+    /* Retomar do checkpoint (cancelado/erro/interrompido/reload):
+       roda de novo conferindo o cache, então o que já ficou
+       guardado é pulado e o % volta a ser o real, sem ressintetizar. */
+    preJob = null;
+    return iniciarPre(
+      { id: salvo.livroId, titulo: salvo.titulo || '',
+        capituloAtual: salvo.capitulo, fraseAtual: salvo.frase || 0 },
+      salvo.escopo, onProgress,
+      { capitulo: salvo.capitulo, frase: salvo.frase || 0,
+        vozId: salvo.vozId, marcado: salvo.marcado,
+        assada: typeof salvo.assada === 'number' ? salvo.assada : undefined });
+  }
+  function cancelarPre() {
+    var job = preJob;
+    if (!job || job.status === 'pronto' || job.status === 'cancelado' ||
+        job.status === 'erro') {
+      return snapshotPreAtual();
+    }
+    job.cancelado = true;
+    job.pausado = false;
+    job.status = 'cancelando';
+    preGeracaoCancelada = true;
+    liberarEsperaPre(job);
+    cancelQueuedMotors({ origens: ['pregerar'] });
+    persistirPre(job, true);
+    emitirPre(job, true);
+    return snapshotPre(job);
+  }
+  function descartarPre() {
+    if (preJob && (preJob.status === 'gerando' ||
+        preJob.status === 'conferindo' || preJob.status === 'pausado')) {
+      return snapshotPreAtual();
+    }
+    preJob = null;
+    prePersistida = null;
+    state.preGeracao = null;
+    try { localStorage.removeItem(PRE_KEY); } catch (e) {}
+    emit();
+    return null;
+  }
+  /* Marcar para manter: o áudio deste livro (ou capítulo) sai por
+     último na poda LRU. Vale para o que já está guardado e para o
+     job em andamento. */
+  function marcarPre(livroId, capitulo, marcado) {
+    if (preJob && String(preJob.livroId) === String(livroId)) {
+      preJob.marcado = !!marcado;
+      persistirPre(preJob, true);
+      emitirPre(preJob, true);
+    }
+    return carregarIndiceTamanhos().then(function (indice) {
+      var mudou = 0;
+      indice.forEach(function (meta) {
+        if (meta && meta.l != null &&
+            String(meta.l) === String(livroId) &&
+            (capitulo == null || meta.c === capitulo)) {
+          meta.m = !!marcado;
+          mudou++;
+        }
+      });
+      if (mudou) agendarPersistirIndice();
+      return mudou;
+    }).catch(function () { return 0; });
+  }
+
   var Player = {
     state: state,
 
@@ -2439,7 +3414,24 @@
       if (synth && synth.addEventListener) {
         synth.addEventListener('voiceschanged', function () { emit(); });
       }
+      /* Checkpoint da preparação: pausado/cancelado/pronto voltam
+         como estado visível; rodando quando a página morreu volta
+         'interrompido' e retoma sozinho conferindo o cache (o que
+         já ficou guardado é pulado). Pausado pela pessoa NÃO
+         retoma sozinho. */
+      state.preGeracao = snapshotPreAtual();
       emit();
+      if (state.preGeracao &&
+          state.preGeracao.status === 'interrompido' &&
+          (!options || options.retomarPreGeracao !== false)) {
+        setTimeout(function () {
+          if (preJob) return;
+          continuarPre().catch(function () {
+            state.preGeracao = snapshotPreAtual();
+            emit();
+          });
+        }, 800);
+      }
       return Player;
     },
 
@@ -2774,12 +3766,14 @@
       autoplayBlocked = false;
       limparFallback();
       watchdogReinicios = 0;
-      /* Cancela TODA a fila da voz antiga, inclusive pedaço
-         'play' enfileirado e pré-geração: sem isso a voz nova
-         esperava sínteses abandonadas em série na fila serial
-         do motor ("troquei a voz e ficou só processando").
+      /* Cancela a fila da voz antiga (play/prefetch/aquecer): sem
+         isso a voz nova esperava sínteses abandonadas em série na
+         fila serial do motor ("troquei a voz e ficou só
+         processando"). A preparação visível NÃO é cancelada:
+         ela continua na voz escolhida quando começou (prioridade
+         0, o play fura) e a pessoa pausa/cancela na tela dela.
          Worker e cache ficam: sessão quente continua valendo. */
-      cancelQueuedMotors({ origens: ['play', 'prefetch', 'aquecer', 'pregerar'],
+      cancelQueuedMotors({ origens: ['play', 'prefetch', 'aquecer'],
         vozDiferenteDe: id });
       /* Trocar de voz não perde o ponto: tocando relê dali na voz
          nova; pausado o ponto vira pendente para o próximo play. */
@@ -2815,6 +3809,13 @@
        narração começar (a fila serial é de quem está ouvindo). */
     aquecer: function (livro) {
       if (state.tocando) return Promise.resolve(false);
+      /* Preparação visível rodando já é o aquecimento com dono:
+         não enfileirar outra frente disputando o motor. */
+      if (preJob && (preJob.status === 'gerando' ||
+          preJob.status === 'conferindo' ||
+          preJob.status === 'preparando')) {
+        return Promise.resolve(false);
+      }
       var vozId = vozEscolhidaId();
       if (!vozCatalogoBaixada(vozId)) {
         var baixadas = vozesCatalogoBaixadas();
@@ -2839,85 +3840,23 @@
       });
       return promessa;
     },
-    cancelarPreGeracao: function () {
-      preGeracaoCancelada = true;
-      cancelQueuedMotors({ origens: ['pregerar'] });
+    /* Preparação visível: estimar antes, preparar capítulo/livro/
+       janela separados, pausar/continuar/cancelar, estado detalhado
+       (state.preGeracao / onProgress(feitos,total,snapshot)) e
+       checkpoint que retoma após reload pulando o cache. */
+    estimarPreGeracao: estimarPreGeracao,
+    estadoPreGeracao: function () { return snapshotPreAtual(); },
+    pausarPreGeracao: function () { return pausarPre(); },
+    continuarPreGeracao: function (onProgress) {
+      return continuarPre(onProgress);
     },
-    preGerar: function (livro, escopo, onProgress) {
-      preGeracaoCancelada = false;
-      var vozId = neuralVoiceId() || vozEscolhidaId();
-      if (!vozCatalogoBaixada(vozId)) {
-        return Promise.reject(new Error(isOnlineRapida(vozId)
-          ? 'Ligue o processamento rápido online em Vozes antes de pré-gerar.'
-          : 'Baixe a voz escolhida em Vozes antes de pré-gerar o áudio.'));
-      }
-      return A.DB.getChapters(livro.id).then(function (lista) {
-        var caps = (lista || []).map(function (c, i) { return { c: c, i: i }; });
-        if (escopo === 'capitulo') {
-          var atual = livro.capituloAtual || 0;
-          caps = caps.filter(function (x) { return x.i === atual; });
-        }
-        var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
-        var tarefas = [];
-        caps.forEach(function (x) {
-          (x.c.frases || []).forEach(function (frase, f) {
-            var texto = normalize(frase);
-            if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return;
-            splitNeuralText(texto, vozId).forEach(function (pedaco, q) {
-              tarefas.push({ cap: x.i, fra: f, pedaco: q, texto: pedaco });
-            });
-          });
-        });
-        var totalChars = tarefas.reduce(function (x, t) { return x + t.texto.length; }, 0);
-        /* Teto de espaço ANTES de gerar: WAV local ≈3,4 KB/char,
-           MP3 online ≈0,43 KB/char. Sem caber no orçamento do
-           cache, avisa em vez de encher o aparelho em silêncio. */
-        var bytesPorChar = isOnlineRapida(vozId) ? 430 : 3430;
-        return Player.espacoAudioCache().then(function (espaco) {
-          var estimado = totalChars * bytesPorChar;
-          if (espaco.bytes + estimado > CACHE_MAX_BYTES) {
-            throw new Error('Não cabe: são cerca de ' +
-              Math.round(estimado / 1048576) + ' MB de áudio e o cache já usa ' +
-              Math.round(espaco.bytes / 1048576) + ' MB de ' +
-              Math.round(CACHE_MAX_BYTES / 1048576) +
-              ' MB. Apague áudios pré-gerados em Vozes ou pré-gere só o capítulo.');
-          }
-          var feitos = 0, indice = 0, falhasCache = 0;
-          var vias = isOnlineRapida(vozId) ? 3 : 1;
-          var preGeracaoErro = null;
-          function via() {
-            if (preGeracaoCancelada || preGeracaoErro || indice >= tarefas.length) {
-              return Promise.resolve();
-            }
-            var t = tarefas[indice++];
-            return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, vozId,
-              { prioridade: 0, origem: 'pregerar' })
-              .then(function (blob) {
-                if (blob && blob.__cacheOk === false) {
-                  falhasCache++;
-                  throw new Error('O áudio gerado não coube no cache deste aparelho.');
-                }
-                feitos += t.texto.length;
-                if (onProgress) {
-                  try { onProgress(feitos, totalChars); } catch (e) {}
-                }
-                return via();
-              }).catch(function (e) {
-                if (preGeracaoCancelada &&
-                    /cancelada/i.test(String((e && e.message) || ''))) return;
-                if (!preGeracaoErro) preGeracaoErro = e;
-              });
-          }
-          var todas = [];
-          for (var v = 0; v < vias; v++) todas.push(via());
-          return Promise.all(todas).then(function () {
-            if (preGeracaoErro && !preGeracaoCancelada) throw preGeracaoErro;
-            return { cancelado: preGeracaoCancelada, feitos: feitos,
-                     total: totalChars, pedacos: tarefas.length,
-                     falhasCache: falhasCache };
-          });
-        });
-      });
+    cancelarPreGeracao: function () { return cancelarPre(); },
+    descartarPreGeracao: function () { return descartarPre(); },
+    marcarAudioCache: function (livroId, capitulo, marcado) {
+      return marcarPre(livroId, capitulo, marcado);
+    },
+    preGerar: function (livro, escopo, onProgress, opcoes) {
+      return iniciarPre(livro, escopo, onProgress, opcoes);
     },
     exportarTarefasColab: function (livro, escopo, vozId) {
       return A.DB.getChapters(livro.id).then(function (lista) {
@@ -3005,9 +3944,20 @@
       return Promise.all([reconciliarCacheAudio(AUDIO_CACHE),
         reconciliarCacheAudio(AUDIO_CACHE_LEGADO)])
         .then(function (partes) {
+          var protegidosBytes = 0, protegidosItens = 0;
+          partes.forEach(function (info) {
+            (info.metas || []).forEach(function (meta, i) {
+              if (nivelProtecaoCache(meta) > 0) {
+                protegidosBytes += info.tamanhos[i] || 0;
+                protegidosItens++;
+              }
+            });
+          });
           return { itens: partes[0].keys.length + partes[1].keys.length,
                    bytes: partes[0].total + partes[1].total,
-                   tetoBytes: CACHE_MAX_BYTES };
+                   tetoBytes: CACHE_MAX_BYTES,
+                   protegidosBytes: protegidosBytes,
+                   protegidosItens: protegidosItens };
         })
         .catch(function () {
           return { itens: 0, bytes: 0, tetoBytes: CACHE_MAX_BYTES };
@@ -3015,6 +3965,10 @@
     },
     limparAudioCache: function () {
       neuralCache.clear();
+      if (!preJob || preJob.status === 'pronto' ||
+          preJob.status === 'cancelado' || preJob.status === 'erro') {
+        descartarPre();
+      }
       if (!self.caches) return Promise.resolve(false);
       if (indicePersistirTimer) {
         clearTimeout(indicePersistirTimer);

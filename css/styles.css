@@ -698,3 +698,75 @@ html[data-sepia="1"] .acompanhar-dica{color:#6b5636}
   .chip-escolher-ponto{margin-left:0}
   .banner-secao{justify-content:flex-start; text-align:left}
 }
+
+/* ---------- preparação visível (loading) ---------- */
+.dialogo-preparacao{width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto}
+.prep-livro{font-weight:700; color:var(--on-surface); margin:2px 0 14px}
+.prep-status{color:var(--on-surface-variant); margin:0 0 14px}
+.prep-opcoes{display:grid; gap:10px; margin-bottom:14px}
+.prep-opcao{display:grid; gap:3px; text-align:left; width:100%;
+  border:1.5px solid var(--outline-variant); border-radius:var(--raio-m);
+  background:var(--surface-2); padding:14px 16px; min-height:var(--alvo);
+  transition:border-color .2s,background-color .2s}
+.prep-opcao b{font-size:1.02rem}
+.prep-opcao span{color:var(--on-surface-variant); font-size:.92rem}
+.prep-opcao small{font-weight:700; color:var(--primary)}
+.prep-opcao.escolhida{border-color:var(--primary);
+  background:var(--primary-container); color:var(--on-primary-container)}
+.prep-opcao.escolhida span{color:var(--on-primary-container)}
+.prep-nota{color:var(--on-surface-variant); font-size:.92rem; margin:10px 0}
+.prep-nota .msr{vertical-align:-5px; margin-right:6px}
+.prep-parcial{color:var(--sucesso); font-weight:700}
+.prep-manter-linha{display:flex; gap:10px; align-items:flex-start;
+  font-weight:600; margin:14px 0 4px; cursor:pointer}
+.prep-manter-linha input{width:22px; height:22px; flex:none; margin-top:1px;
+  accent-color:var(--primary)}
+.prep-cabeca{display:flex; gap:16px; align-items:center; margin-bottom:14px}
+.prep-cabeca > .msr{font-size:44px; color:var(--primary)}
+.prep-percentual{font-size:2.6rem; font-weight:800; line-height:1;
+  font-variant-numeric:tabular-nums; margin:0; color:var(--on-surface)}
+.prep-cabeca .prep-status{margin:6px 0 0}
+.prep-spinner{flex:none; width:44px; height:44px; border-radius:50%;
+  border:5px solid var(--surface-3); border-top-color:var(--primary);
+  animation:prep-gira .9s linear infinite}
+@keyframes prep-gira{to{transform:rotate(360deg)}}
+html.sem-animacoes .prep-spinner{animation:none}
+@media (prefers-reduced-motion:reduce){.prep-spinner{animation:none}}
+.prep-barra{height:12px; margin-bottom:16px}
+.prep-barra i{transition:width .35s var(--suave)}
+.prep-grade{display:grid; grid-template-columns:repeat(2,1fr); gap:10px}
+.prep-grade span{display:grid; gap:2px; background:var(--surface-2);
+  border-radius:var(--raio-p); padding:10px 12px;
+  color:var(--on-surface-variant); font-size:.85rem}
+.prep-grade b{color:var(--on-surface); font-size:1rem;
+  font-variant-numeric:tabular-nums}
+.prep-acoes{flex-wrap:wrap}
+.prep-pill{position:fixed; left:50%; transform:translateX(-50%);
+  bottom:calc(var(--mini-altura) + 28px); z-index:80;
+  width:min(560px,calc(100vw - 20px)); display:flex; align-items:center;
+  gap:6px; background:var(--surface); color:var(--on-surface);
+  border:1px solid var(--outline-variant); border-radius:22px;
+  padding:8px 8px 12px 14px; box-shadow:var(--sombra-alta);
+  overflow:hidden}
+.prep-pill[hidden]{display:none}
+body.sem-mini .prep-pill{bottom:24px}
+.prep-pill-main{flex:1; min-width:0; display:flex; align-items:center;
+  gap:10px; text-align:left; padding:4px 0}
+.prep-pill-main .msr{color:var(--primary); flex:none}
+.prep-pill-main span{display:grid; min-width:0}
+.prep-pill-main b,.prep-pill-main small{white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis}
+.prep-pill-main small{color:var(--on-surface-variant)}
+.prep-pill-btn{flex:none; width:var(--alvo); height:var(--alvo);
+  border-radius:50%; display:flex; align-items:center; justify-content:center;
+  background:var(--surface-2)}
+.prep-pill-barra{position:absolute; left:0; right:0; bottom:0; height:5px;
+  background:var(--surface-3)}
+.prep-pill-barra i{display:block; height:100%; background:var(--primary);
+  transition:width .35s var(--suave)}
+@media (max-width:760px){
+  .prep-pill{bottom:calc(var(--nav-altura) + var(--mini-altura) + 64px)}
+  body.sem-mini .prep-pill{bottom:calc(var(--nav-altura) + 44px)}
+  .prep-grade{grid-template-columns:repeat(2,1fr)}
+  .dialogo-preparacao{padding:20px}
+}

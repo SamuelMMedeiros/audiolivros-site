@@ -1108,17 +1108,20 @@
       "</section>" +
 
       '<section class="cartao"><h2>' + icone("download") + " Ouvir offline, sem espera</h2>" +
-      '<p class="sub">Pré-gera o áudio agora com a voz escolhida (online rápida processa em paralelo no servidor) e guarda ' +
-      "neste aparelho. Depois é só tocar o arquivo: sem síntese na hora, sem engasgo, " +
-      "funciona em modo avião. O áudio guardado ocupa espaço (cerca de 3 MB por minuto " +
-      "de narração) — dá para apagar em Vozes quando quiser.</p>" +
+      '<p class="sub">Preparo o áudio agora com a voz escolhida e guardo neste ' +
+      "aparelho, com progresso na tela: dá para pausar, continuar depois " +
+      "(inclusive após fechar a página) e ouvir o parcial pronto enquanto " +
+      "o resto termina. Depois é só tocar o arquivo: sem síntese na hora, " +
+      "sem engasgo, funciona em modo avião. Ocupa espaço (cerca de 3 MB " +
+      "por minuto de narração em WAV) — a estimativa exata aparece antes " +
+      "de começar, e dá para apagar em Vozes quando quiser.</p>" +
       '<div class="acoes-linha">' +
-      '<button type="button" class="btn btn-tonal" data-pregerar="capitulo">' +
-      icone("download") + " Pré-gerar capítulo atual</button>" +
-      '<button type="button" class="btn btn-tonal" data-pregerar="livro">' +
-      icone("download") + " Pré-gerar livro inteiro</button>" +
-      '<button type="button" class="btn btn-texto" id="btn-pregerar-cancelar" hidden>' +
-      "Cancelar</button></div>" +
+      '<button type="button" class="btn btn-tonal" data-preparar="janela">' +
+      icone("schedule") + " Preparar janela de 4 min</button>" +
+      '<button type="button" class="btn btn-tonal" data-preparar="capitulo">' +
+      icone("download") + " Preparar capítulo atual</button>" +
+      '<button type="button" class="btn btn-tonal" data-preparar="livro">' +
+      icone("download") + " Preparar livro inteiro</button></div>" +
       '<p class="card-meta" id="pregerar-status" aria-live="polite"></p></section>' +
 
       '<section class="cartao"><h2>' + icone("auto_stories") +
@@ -1181,58 +1184,12 @@
     // Sem posição explícita: tocarLivro/Player respeitam o ajuste
     // "Retomar de onde parou" (retoma ou começa do início).
     $("#btn-ouvir").addEventListener("click", function () { tocarLivro(l); });
-    $$("[data-pregerar]", main).forEach(function (b) {
-      b.addEventListener("click", async function () {
-        var escopo = b.dataset.pregerar;
-        var caps = escopo === "capitulo"
-          ? capitulos.slice(pos.capitulo, pos.capitulo + 1) : capitulos;
-        var chars = caps.reduce(function (s, c) {
-          return s + (c.frases || []).join(" ").length;
-        }, 0);
-        var mb = Math.max(1, Math.round(chars * 0.0032));
-        var escolhaPreGerar = await dialogoEscolha(
-          "<h2>Pré-gerar " + (escopo === "capitulo" ? "o capítulo atual" : "o livro inteiro") + "?</h2>" +
-          "<p>Com a voz escolhida, são cerca de " + mb +
-          " MB de áudio guardados neste aparelho, e a geração leva um tempo " +
-          "(melhor na tomada). Dá para cancelar no meio.</p>" +
-          '<div class="acoes"><button type="button" class="btn btn-texto" id="pregerar-nao">Cancelar</button>' +
-          '<button type="button" class="btn btn-primario" id="pregerar-sim">' +
-          icone("download") + " Pré-gerar</button></div>",
-          [["#pregerar-sim", "sim"], ["#pregerar-nao", "nao"]]);
-        if (escolhaPreGerar !== "sim") return;
-        var status = $("#pregerar-status", main);
-        var cancelar = $("#btn-pregerar-cancelar", main);
-        $$("[data-pregerar]", main).forEach(function (x) { x.disabled = true; });
-        if (cancelar) {
-          cancelar.hidden = false;
-          cancelar.onclick = function () {
-            if (Player && Player.cancelarPreGeracao) Player.cancelarPreGeracao();
-          };
-        }
-        try {
-          var r = await Player.preGerar(l, escopo, function (feitos, total) {
-            if (status && status.isConnected) {
-              status.textContent = "Pré-gerando áudio… " +
-                Math.round(feitos / Math.max(1, total) * 100) + "%";
-            }
-          });
-          if (status && status.isConnected) {
-            status.textContent = r.cancelado
-              ? "Pré-geração cancelada em " +
-                Math.round(r.feitos / Math.max(1, r.total) * 100) +
-                "% — o que já foi gerado ficou guardado."
-              : "Pronto: áudio guardado neste aparelho. Ouvir agora não espera síntese.";
-          }
-          toast(r.cancelado ? "Pré-geração cancelada." : "Áudio pré-gerado e guardado.");
-        } catch (e) {
-          if (status && status.isConnected) status.textContent = "";
-          toast(erroAmigavel(e, "Não consegui pré-gerar agora."));
-        } finally {
-          $$("[data-pregerar]", main).forEach(function (x) { x.disabled = false; });
-          if (cancelar) cancelar.hidden = true;
-        }
+    $$("[data-preparar]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        abrirPreparacao(l, b.dataset.preparar);
       });
     });
+    aoMudarPreparacao(estadoPlayer());
     $$("[data-colab-exportar]", main).forEach(function (b) {
       b.addEventListener("click", async function () {
         try {
@@ -3858,6 +3815,652 @@ return html;
     if (d.open) d.close();
   }
 
+  /* ---------------- preparação visível (loading) ----------------
+     Preparar capítulo/livro/janela com progresso real na tela:
+     modal com %, trechos/frases, ETA pelo ritmo medido, pausar/
+     continuar/cancelar, ouvir parcial pronto ou aguardar aqui, e
+     pílula em fundo quando minimizado (inclusive após reload,
+     pelo checkpoint do Player). Um job por vez. */
+  var prepModalAberto = false;
+  var prepModo = "opcoes"; // opcoes | progresso
+  var prepLivro = null;
+  var prepEscopo = "capitulo";
+  var prepEstimativas = {};
+  var prepPedido = 0;
+  var prepAguardando = false;
+  var prepAcoesAssinatura = "";
+  var prepUltimoJobStatus = "";
+  var prepPillOcultaId = "";
+  var prepPillAssinatura = "";
+  var prepDinamicoHtml = "";
+  function snapPre(st) {
+    return (st && st.preGeracao) ||
+      (Player && Player.estadoPreGeracao ? Player.estadoPreGeracao() : null);
+  }
+  function prepAtiva(snap) {
+    return !!snap && ["preparando", "conferindo", "gerando", "pausado",
+      "interrompido", "cancelando"].indexOf(snap.status) >= 0;
+  }
+  function rotuloEscopoPre(snapOuEscopo, capitulo) {
+    var escopo = typeof snapOuEscopo === "string" ? snapOuEscopo
+      : snapOuEscopo && snapOuEscopo.escopo;
+    var cap = typeof capitulo === "number" ? capitulo
+      : snapOuEscopo && typeof snapOuEscopo.capitulo === "number"
+        ? snapOuEscopo.capitulo : 0;
+    if (escopo === "livro") return "Livro inteiro";
+    if (escopo === "janela") return "Janela de 4 min";
+    return "Capítulo " + (cap + 1);
+  }
+  function fmtEtaPre(segundos) {
+    if (segundos == null || !isFinite(segundos)) {
+      return "calculando pelo ritmo medido…";
+    }
+    segundos = Math.max(0, Math.round(segundos));
+    if (segundos < 60) return "≈ " + segundos + "s";
+    if (segundos < 3600) {
+      var m = Math.floor(segundos / 60), s = segundos % 60;
+      return "≈ " + m + "min" + (s ? " " + String(s).padStart(2, "0") + "s" : "");
+    }
+    var h = Math.floor(segundos / 3600), mm = Math.round((segundos % 3600) / 60);
+    return "≈ " + h + "h" + (mm ? " " + String(mm).padStart(2, "0") + "min" : "");
+  }
+  function fmtSegundosPre(segundos) {
+    segundos = Math.max(0, Math.round(segundos || 0));
+    if (segundos < 60) return segundos + "s";
+    return fmtDuracao(segundos / 60);
+  }
+  function textoStatusPre(snap) {
+    if (!snap) return "";
+    if (snap.status === "preparando") return "Preparando a lista de trechos…";
+    if (snap.status === "conferindo") {
+      return "Conferindo o que já está guardado neste aparelho…";
+    }
+    if (snap.status === "gerando") {
+      return snap.online
+        ? "Gerando na nuvem rápida e guardando aqui…"
+        : "Gerando neste aparelho com " + snap.vozNome + "…";
+    }
+    if (snap.status === "pausado") {
+      return snap.emVoo
+        ? "Pausado — terminando o trecho atual para guardar."
+        : "Pausado. O que já foi gerado ficou guardado.";
+    }
+    if (snap.status === "interrompido") {
+      return "Preparação interrompida (a página fechou/recarregou). " +
+        "Continuar pula o que já está guardado.";
+    }
+    if (snap.status === "cancelando") return "Cancelando…";
+    if (snap.status === "cancelado") {
+      return "Cancelado em " + snap.percentual +
+        "% — o que já foi gerado ficou guardado.";
+    }
+    if (snap.status === "erro") return snap.erro || "A preparação falhou.";
+    if (snap.status === "pronto") {
+      return "Pronto: ouvir agora toca do arquivo guardado, sem " +
+        "sintetizar na hora neste escopo.";
+    }
+    return "";
+  }
+  function htmlProgressoPre(snap) {
+    if (!snap) return "<p>Sem preparação agora.</p>";
+    var rodando = ["preparando", "conferindo", "gerando", "cancelando"]
+      .indexOf(snap.status) >= 0;
+    var ritmo = snap.ritmoCharsPorSegundo
+      ? (snap.ritmoCharsPorSegundo / 14).toFixed(1).replace(".", ",") +
+        "× o tempo real"
+      : "medindo…";
+    var espacoLinha = snap.bytesNovosEstimados || snap.bytesEstimados
+      ? '<p class="prep-nota">' + icone("storage") +
+        " Espaço novo estimado: <b>" +
+        fmtMB(snap.bytesNovosEstimados || snap.bytesEstimados) +
+        "</b> em WAV" +
+        (snap.bytesEstimadosOpus && !snap.online
+          ? " (em Opus seria ≈ " + fmtMB(snap.bytesEstimadosOpus) +
+            "; ainda não uso Opus em lote porque codificar e tocar " +
+            "não é confiável em todo aparelho)"
+          : "") +
+        (snap.espacoBytes
+          ? " · cache usa " + fmtMB(snap.espacoBytes) + " de " +
+            fmtMB(snap.tetoBytes) +
+            "; na limpeza automática saem primeiro os áudios menos " +
+            "usados, nunca o capítulo atual nem o marcado para manter"
+          : "") + ".</p>"
+      : "";
+    return '<div class="prep-cabeca">' +
+      (rodando ? '<span class="prep-spinner" aria-hidden="true"></span>'
+        : icone(snap.status === "pronto" ? "cloud_done"
+          : snap.status === "erro" ? "warning" : "download")) +
+      '<div><p class="prep-percentual">' + snap.percentual + "%</p>" +
+      '<p class="prep-status" role="status">' +
+      esc(textoStatusPre(snap)) + "</p></div></div>" +
+      '<div class="barra-progresso prep-barra" role="progressbar" ' +
+      'aria-valuenow="' + snap.percentual + '" aria-valuemin="0" ' +
+      'aria-valuemax="100" aria-label="Progresso da preparação">' +
+      '<i style="width:' + snap.percentual + '%"></i></div>' +
+      '<div class="prep-grade">' +
+      "<span>Trechos<b>" + snap.feitosPedacos + " de " +
+      snap.totalPedacos + "</b></span>" +
+      "<span>Frases<b>" + snap.feitosFrases + " de " +
+      snap.totalFrases + "</b></span>" +
+      "<span>Faltam<b>" +
+      (snap.status === "pronto" ? "pronto" : fmtEtaPre(snap.etaSegundos)) +
+      "</b></span>" +
+      "<span>Já pronto p/ ouvir<b>" +
+      fmtSegundosPre(snap.segundosProntos) + " de áudio</b></span>" +
+      "<span>Já guardado (pulado)<b>" + snap.cacheHits +
+      " trechos</b></span>" +
+      "<span>Gerado agora<b>" + snap.gerados + " trechos</b></span>" +
+      "<span>Ritmo medido<b>" + esc(ritmo) + "</b></span>" +
+      "<span>Tempo de preparo<b>" +
+      fmtSegundosPre(snap.decorridoSegundos) + "</b></span></div>" +
+      '<p class="prep-nota">' + icone("graphic_eq") + " Voz: <b>" +
+      esc(snap.vozNome || "") + "</b>" +
+      (snap.online ? " (nuvem rápida, com seu consentimento)"
+        : " (neste aparelho; o texto não sai daqui)") +
+      (snap.atual && snap.atual.capituloTitulo
+        ? " · agora em “" + esc(snap.atual.capituloTitulo) + "”" : "") +
+      ".</p>" + espacoLinha +
+      (snap.prontoParcial && snap.status !== "pronto"
+        ? '<p class="prep-nota prep-parcial">' + icone("headphones") +
+          " Já dá para ouvir o parcial pronto (" +
+          fmtSegundosPre(snap.segundosProntos) +
+          ") enquanto o resto continua preparando em fundo.</p>"
+        : "");
+  }
+  function ouvirPreparacao(snap) {
+    snap = snap || snapPre(estadoPlayer());
+    if (!snap) return;
+    var livro = livroPorId(snap.livroId) || prepLivro;
+    if (!livro || String(livro.id) !== String(snap.livroId)) {
+      toast("Este livro não está mais na biblioteca.");
+      return;
+    }
+    fecharDialogo();
+    var st = estadoPlayer();
+    if (st.bookId != null && String(st.bookId) === String(livro.id)) {
+      if (!st.tocando) Player.toggle();
+      abrirPlayer();
+      return;
+    }
+    var pos = posicaoLivro(livro);
+    var cap = snap.escopo === "janela" ? snap.capitulo : pos.capitulo;
+    var fra = snap.escopo === "janela" ? (snap.frase || 0) : pos.frase;
+    tocarLivro(livro, cap, fra);
+  }
+  function acoesProgressoPre(snap) {
+    if (!snap) return "";
+    var ouvirRotulo = snap.status === "pronto"
+      ? "Ouvir agora — sem espera"
+      : snap.prontoParcial
+        ? "Ouvir parcial pronto (" +
+          fmtSegundosPre(snap.segundosProntos) + ")"
+        : "Ouvir agora";
+    var ouvir = '<button type="button" class="btn btn-primario" ' +
+      'id="prep-ouvir">' + icone("play_arrow", "fill") + " " +
+      ouvirRotulo + "</button>";
+    var manter = '<button type="button" class="btn btn-tonal" ' +
+      'id="prep-manter" aria-pressed="' + !!snap.marcado + '">' +
+      icone(snap.marcado ? "check" : "bookmark") +
+      (snap.marcado ? " Mantido neste aparelho"
+        : " Manter neste aparelho") + "</button>";
+    if (snap.status === "gerando" || snap.status === "conferindo" ||
+        snap.status === "preparando" || snap.status === "cancelando") {
+      return ouvir +
+        '<button type="button" class="btn btn-tonal" id="prep-aguardar">' +
+        icone("schedule") +
+        (prepAguardando ? " Aguardando aqui…" : " Aguardar aqui") +
+        "</button>" +
+        '<button type="button" class="btn btn-tonal" id="prep-pausar">' +
+        icone("pause") + " Pausar</button>" +
+        '<button type="button" class="btn btn-texto" id="prep-minimizar">' +
+        "Minimizar</button>" +
+        '<button type="button" class="btn btn-texto" id="prep-cancelar">' +
+        "Cancelar preparação</button>" + manter;
+    }
+    if (snap.status === "pausado" || snap.status === "interrompido") {
+      return '<button type="button" class="btn btn-primario" ' +
+        'id="prep-continuar">' + icone("play_arrow", "fill") +
+        " Continuar preparação</button>" + ouvir +
+        '<button type="button" class="btn btn-texto" id="prep-minimizar">' +
+        "Minimizar</button>" +
+        '<button type="button" class="btn btn-texto" id="prep-cancelar">' +
+        "Cancelar</button>" + manter;
+    }
+    if (snap.status === "cancelado" || snap.status === "erro") {
+      return '<button type="button" class="btn btn-primario" ' +
+        'id="prep-continuar">' + icone("restart_alt") +
+        " Continuar de onde parou</button>" + ouvir +
+        '<button type="button" class="btn btn-tonal" id="prep-outro">' +
+        "Preparar outro escopo</button>" +
+        '<button type="button" class="btn btn-texto" id="prep-descartar">' +
+        "Descartar</button>";
+    }
+    return ouvir + manter +
+      '<button type="button" class="btn btn-texto" id="prep-fechar">' +
+      "Fechar</button>";
+  }
+  function ligarAcoesProgressoPre(snap) {
+    var ligar = function (id, fn) {
+      var el = $(id);
+      if (el) el.addEventListener("click", fn);
+    };
+    ligar("#prep-ouvir", function () { ouvirPreparacao(snapPre(estadoPlayer())); });
+    ligar("#prep-aguardar", function () {
+      prepAguardando = true;
+      prepAcoesAssinatura = "";
+      atualizarModalPreparacao(snapPre(estadoPlayer()), true);
+      toast("Aguardando aqui. Aviso quando ficar pronto.");
+    });
+    ligar("#prep-pausar", function () {
+      if (Player.pausarPreGeracao) Player.pausarPreGeracao();
+    });
+    ligar("#prep-continuar", function () {
+      prepAguardando = false;
+      Player.continuarPreGeracao().catch(function (e) {
+        toast(erroAmigavel(e, "Não consegui continuar a preparação."));
+      });
+    });
+    ligar("#prep-cancelar", function () {
+      if (Player.cancelarPreGeracao) Player.cancelarPreGeracao();
+    });
+    ligar("#prep-minimizar", function () { fecharDialogo(); });
+    ligar("#prep-fechar", function () { fecharDialogo(); });
+    ligar("#prep-descartar", function () {
+      if (Player.descartarPreGeracao) Player.descartarPreGeracao();
+      fecharDialogo();
+    });
+    ligar("#prep-outro", function () {
+      if (Player.descartarPreGeracao) Player.descartarPreGeracao();
+      var livro = livroPorId(snap.livroId) || prepLivro;
+      if (livro) abrirPreparacao(livro, prepEscopo, true);
+    });
+    ligar("#prep-manter", function () {
+      var atual = snapPre(estadoPlayer());
+      if (!atual || !Player.marcarAudioCache) return;
+      Player.marcarAudioCache(atual.livroId,
+        atual.escopo === "capitulo" ? atual.capitulo : null,
+        !atual.marcado).then(function () {
+        toast(!atual.marcado
+          ? "Marcado para manter: sai por último na limpeza automática."
+          : "Sem marca de manter: volta à limpeza automática normal.");
+        prepAcoesAssinatura = "";
+        atualizarModalPreparacao(snapPre(estadoPlayer()), true);
+      });
+    });
+  }
+  function atualizarModalPreparacao(snap, forcar) {
+    if (!prepModalAberto || prepModo !== "progresso") return;
+    var dinamico = $("#prep-dinamico");
+    if (!dinamico) return;
+    var htmlNovo = htmlProgressoPre(snap);
+    if (forcar || htmlNovo !== prepDinamicoHtml) {
+      prepDinamicoHtml = htmlNovo;
+      dinamico.innerHTML = htmlNovo;
+    }
+    var assinatura = [snap && snap.status, snap && snap.prontoParcial,
+      snap && snap.marcado, prepAguardando].join("|");
+    if (forcar || assinatura !== prepAcoesAssinatura) {
+      prepAcoesAssinatura = assinatura;
+      var acoes = $("#prep-acoes");
+      if (acoes) {
+        acoes.innerHTML = acoesProgressoPre(snap);
+        ligarAcoesProgressoPre(snap);
+      }
+    }
+  }
+  function htmlOpcaoPre(escopo, titulo, descricao) {
+    var est = prepEstimativas[escopo];
+    var detalhe;
+    if (!est) detalhe = "Calculando trechos, espaço e o que já está guardado…";
+    else if (est.erro) detalhe = est.erro;
+    else if (!est.totalPedacos) detalhe = "Sem texto neste escopo.";
+    else if (!est.faltamPedacos) {
+      detalhe = "Já está pronto: " + est.totalPedacos +
+        " trechos guardados, ouvir sem espera.";
+    } else {
+      detalhe = est.faltamPedacos + " de " + est.totalPedacos +
+        " trechos para gerar · " + est.totalFrases + " frases · ≈ " +
+        fmtMB(est.bytesNovosEstimados) + " novos" +
+        (est.jaGuardadosPedacos
+          ? " · " + est.jaGuardadosPedacos + " já guardados (pulam)"
+          : "") +
+        (est.cabe ? "" : " · NÃO CABE no cache agora");
+    }
+    return '<button type="button" class="prep-opcao' +
+      (prepEscopo === escopo ? " escolhida" : "") +
+      '" data-prep-escopo="' + escopo + '" aria-pressed="' +
+      (prepEscopo === escopo) + '"><b>' + esc(titulo) + "</b><span>" +
+      esc(descricao) + '</span><small data-prep-est="' + escopo + '">' +
+      esc(detalhe) + "</small></button>";
+  }
+  function renderOpcoesPre(preservarEstado) {
+    var dinamico = $("#prep-dinamico");
+    if (!dinamico || !prepLivro) return;
+    prepDinamicoHtml = "";
+    /* Estimativa chegando não pode desfazer o checkbox nem roubar
+       o foco de quem já está interagindo com as opções. Trocar de
+       escopo, ao contrário, volta ao padrão do escopo. */
+    var manterAntes = preservarEstado
+      ? $("#prep-manter-check", dinamico) : null;
+    var manterChecked = manterAntes ? manterAntes.checked : null;
+    var focoAntes = preservarEstado ? document.activeElement : null;
+    var focoEscopo = focoAntes && focoAntes.dataset
+      ? focoAntes.dataset.prepEscopo : null;
+    var focoManter = !!(focoAntes && focoAntes.id === "prep-manter-check");
+    var pos = posicaoPreparacao(prepLivro);
+    var est = prepEstimativas[prepEscopo];
+    var vozLinha = est
+      ? '<p class="prep-nota">' + icone("graphic_eq") + " Voz escolhida: <b>" +
+        esc(est.vozNome) + "</b>" +
+        (est.online ? " (nuvem rápida, em paralelo)"
+          : " (neste aparelho)") +
+        (est.pronta ? "" : " — " + esc(est.motivo)) + "</p>" +
+        (est.avisoTermico
+          ? '<p class="prep-nota">' + icone("warning") + " " +
+            esc(est.avisoTermico) + "</p>" : "") +
+        '<p class="prep-nota">' + icone("storage") + " Cache: " +
+        fmtMB(est.espacoBytes) + " usados de " + fmtMB(est.tetoBytes) +
+        (est.bytesEstimadosOpus && !est.online
+          ? " · este escopo em WAV ≈ " + fmtMB(est.bytesEstimados) +
+            ", em Opus seria ≈ " + fmtMB(est.bytesEstimadosOpus) +
+            " (ainda não uso Opus em lote: codificar/tocar não é " +
+            "confiável em todo aparelho)"
+          : "") + ".</p>"
+      : '<p class="prep-nota">Calculando com a voz escolhida…</p>';
+    dinamico.innerHTML =
+      '<p class="prep-status">Gero o áudio agora e guardo neste ' +
+      "aparelho. Depois é só tocar o arquivo, sem sintetizar na " +
+      "hora. Dá para ouvir o parcial pronto e o resto continua " +
+      "em fundo.</p>" +
+      '<div class="prep-opcoes" role="group" aria-label="O que preparar">' +
+      htmlOpcaoPre("janela", "Janela de 4 min",
+        "Os próximos minutos a partir de onde você está; libera " +
+        "ouvir parcial com 30s prontos.") +
+      htmlOpcaoPre("capitulo", "Capítulo " + (pos.capitulo + 1),
+        "O capítulo atual inteiro, pronto para ouvir sem espera.") +
+      htmlOpcaoPre("livro", "Livro inteiro",
+        "Todos os capítulos. Leva mais tempo e espaço; melhor na tomada.") +
+      "</div>" + vozLinha +
+      '<label class="prep-manter-linha"><input type="checkbox" ' +
+      'id="prep-manter-check"' +
+      ((manterChecked != null ? manterChecked
+        : prepEscopo !== "janela") ? " checked" : "") +
+      "> Manter neste aparelho (sai por último na limpeza " +
+      "automática do cache)</label>";
+    $$("[data-prep-escopo]", dinamico).forEach(function (b) {
+      b.addEventListener("click", function () {
+        prepEscopo = b.dataset.prepEscopo;
+        renderOpcoesPre();
+        var novo = $('[data-prep-escopo="' + prepEscopo + '"]', dinamico);
+        if (novo) novo.focus();
+      });
+    });
+    if (focoEscopo) {
+      var focoNovo = $('[data-prep-escopo="' + focoEscopo + '"]', dinamico);
+      if (focoNovo) focoNovo.focus();
+    } else if (focoManter) {
+      var manterNovo = $("#prep-manter-check", dinamico);
+      if (manterNovo) manterNovo.focus();
+    }
+    var acoes = $("#prep-acoes");
+    if (!acoes) return;
+    var podeComecar = !!est && est.pronta && est.cabe &&
+      est.faltamPedacos > 0;
+    var jaPronto = !!est && est.totalPedacos > 0 && !est.faltamPedacos;
+    acoes.innerHTML =
+      (jaPronto
+        ? '<button type="button" class="btn btn-primario" id="prep-ouvir-ja">' +
+          icone("play_arrow", "fill") + " Ouvir agora — já está pronto</button>"
+        : '<button type="button" class="btn btn-primario" id="prep-comecar"' +
+          (podeComecar ? "" : " disabled") + ">" + icone("download") +
+          " Preparar " +
+          esc(rotuloEscopoPre(prepEscopo, pos.capitulo).toLowerCase()) +
+          "</button>") +
+      (est && !est.pronta
+        ? '<button type="button" class="btn btn-tonal" id="prep-vozes">' +
+          "Abrir Vozes</button>" : "") +
+      '<button type="button" class="btn btn-texto" id="prep-fechar">' +
+      "Agora não</button>";
+    var comecar = $("#prep-comecar");
+    if (comecar) comecar.addEventListener("click", comecarPreparacao);
+    var ouvirJa = $("#prep-ouvir-ja");
+    if (ouvirJa) ouvirJa.addEventListener("click", function () {
+      ouvirPreparacao({ livroId: prepLivro.id, escopo: prepEscopo,
+        capitulo: pos.capitulo, frase: pos.frase });
+    });
+    var vozes = $("#prep-vozes");
+    if (vozes) vozes.addEventListener("click", function () {
+      fecharDialogo();
+      if (playerAberto) fecharPlayer();
+      navegar("vozes");
+    });
+    var fechar = $("#prep-fechar");
+    if (fechar) fechar.addEventListener("click", fecharDialogo);
+  }
+  function posicaoPreparacao(livro) {
+    var st = estadoPlayer();
+    if (livro && st.bookId != null &&
+        String(st.bookId) === String(livro.id)) {
+      return { capitulo: st.capitulo || 0, frase: st.frase || 0 };
+    }
+    return posicaoLivro(livro);
+  }
+  function comecarPreparacao() {
+    if (!prepLivro || !Player.preGerar) return;
+    var pos = posicaoPreparacao(prepLivro);
+    var manter = $("#prep-manter-check");
+    prepModo = "progresso";
+    prepAguardando = false;
+    prepAcoesAssinatura = "";
+    var promessa = Player.preGerar(prepLivro, prepEscopo, null, {
+      capitulo: pos.capitulo, frase: pos.frase,
+      marcado: !!(manter && manter.checked)
+    });
+    atualizarModalPreparacao(snapPre(estadoPlayer()), true);
+    promessa.catch(function (e) {
+      toast(erroAmigavel(e, "Não consegui preparar agora."));
+      atualizarModalPreparacao(snapPre(estadoPlayer()), true);
+    });
+  }
+  function abrirPreparacao(livro, escopoInicial, forcarOpcoes) {
+    if (!Player || !Player.preGerar) {
+      toast("Preparação indisponível neste navegador.");
+      return;
+    }
+    var snap = snapPre(estadoPlayer());
+    prepLivro = livro || (snap ? livroPorId(snap.livroId) : null) ||
+      livroTocando();
+    if (!prepLivro && !snap) return;
+    prepEscopo = ["janela", "capitulo", "livro"].indexOf(escopoInicial) >= 0
+      ? escopoInicial : "capitulo";
+    prepAguardando = false;
+    prepAcoesAssinatura = "";
+    prepDinamicoHtml = "";
+    /* Um job por vez: se já há preparação de outro livro, o modal
+       mostra o progresso DELA — título tem que ser o dela. */
+    var mostrarProgresso = !forcarOpcoes && snap &&
+      (prepAtiva(snap) || snap.status === "cancelado" ||
+       snap.status === "erro");
+    var tituloLivro = mostrarProgresso
+      ? (snap.titulo || (prepLivro && prepLivro.titulo) || "livro")
+      : (prepLivro && prepLivro.titulo) ||
+        (snap && snap.titulo) || "livro";
+    abrirDialogo('<h2 id="dialogo-titulo">Preparar para ouvir sem espera</h2>' +
+      '<p class="prep-livro">' + esc(tituloLivro) + "</p>" +
+      '<div id="prep-dinamico"></div>' +
+      '<div class="acoes prep-acoes" id="prep-acoes"></div>',
+      "dialogo-preparacao");
+    prepModalAberto = true;
+    var dialogo = $("#dialogo");
+    dialogo.addEventListener("close", function aoFecharPrep() {
+      dialogo.removeEventListener("close", aoFecharPrep);
+      prepModalAberto = false;
+      prepAguardando = false;
+      renderPrepPill(estadoPlayer());
+    });
+    if (mostrarProgresso) {
+      prepModo = "progresso";
+      atualizarModalPreparacao(snap, true);
+      return;
+    }
+    prepModo = "opcoes";
+    prepEstimativas = {};
+    renderOpcoesPre();
+    var pedido = ++prepPedido;
+    var pos = posicaoPreparacao(prepLivro);
+    ["janela", "capitulo", "livro"].forEach(function (escopo) {
+      Player.estimarPreGeracao(prepLivro, escopo, {
+        capitulo: pos.capitulo, frase: pos.frase
+      }).then(function (est) {
+        if (pedido !== prepPedido || !prepModalAberto ||
+            prepModo !== "opcoes") return;
+        prepEstimativas[escopo] = est;
+        renderOpcoesPre(true);
+      }).catch(function (e) {
+        if (pedido !== prepPedido || !prepModalAberto ||
+            prepModo !== "opcoes") return;
+        prepEstimativas[escopo] = { erro: erroAmigavel(e,
+          "Não consegui calcular este escopo.") };
+        renderOpcoesPre(true);
+      });
+    });
+  }
+  function rotuloChipPreparar(st) {
+    var snap = snapPre(st);
+    if (snap && st && String(snap.livroId) === String(st.bookId)) {
+      if (prepAtiva(snap)) return "Preparando " + snap.percentual + "%";
+      if (snap.status === "pronto") return "Preparado";
+    }
+    return "Preparar";
+  }
+  function renderPrepPill(st) {
+    var el = $("#prep-pill");
+    if (!el) return;
+    var snap = snapPre(st);
+    var mostrar = !!snap && !playerAberto &&
+      prepPillOcultaId !== snap.id &&
+      (prepAtiva(snap) || snap.status === "cancelado" ||
+       snap.status === "erro" || snap.status === "pronto");
+    if (!mostrar) {
+      if (!el.hidden || el.innerHTML) { el.hidden = true; el.innerHTML = ""; }
+      prepPillAssinatura = "";
+      return;
+    }
+    var rotulo = snap.status === "pronto"
+      ? "Pronto para ouvir sem espera"
+      : snap.status === "pausado" || snap.status === "interrompido"
+        ? "Preparação pausada em " + snap.percentual + "%"
+        : snap.status === "cancelado" || snap.status === "erro"
+          ? "Preparação parada em " + snap.percentual + "%"
+          : "Preparando " +
+            (snap.escopo === "livro" ? "livro"
+              : snap.escopo === "janela" ? "janela"
+              : "capítulo " + (snap.capitulo + 1)) + " · " +
+            snap.percentual + "%" +
+            (snap.etaSegundos != null
+              ? " · faltam " + fmtEtaPre(snap.etaSegundos) : "");
+    /* Atualiza no lugar: reconstruir a pílula a cada emit (até
+       4×/s gerando) destruía o botão no meio do toque e perdia
+       o foco. Só reconstrói quando job/status/ação mudam. */
+    var assinaturaPill = [snap.id, snap.status, snap.retomavel].join("|");
+    var abrirExistente = $("#prep-pill-abrir", el);
+    if (assinaturaPill === prepPillAssinatura && abrirExistente) {
+      el.hidden = false;
+      abrirExistente.setAttribute("aria-label",
+        rotulo + ". Abrir preparação");
+      var bPill = $("b", abrirExistente);
+      if (bPill) bPill.textContent = rotulo;
+      var smallPill = $("small", abrirExistente);
+      if (smallPill) {
+        smallPill.textContent = (snap.titulo || "") + " · " +
+          (snap.vozNome || "");
+      }
+      var barraPill = $(".prep-pill-barra i", el);
+      if (barraPill) barraPill.style.width = snap.percentual + "%";
+      return;
+    }
+    prepPillAssinatura = assinaturaPill;
+    el.hidden = false;
+    el.innerHTML =
+      '<button type="button" class="prep-pill-main" id="prep-pill-abrir" ' +
+      'aria-label="' + esc(rotulo + ". Abrir preparação") + '">' +
+      icone(snap.status === "pronto" ? "cloud_done" : "download") +
+      "<span><b>" + esc(rotulo) + "</b><small>" +
+      esc(snap.titulo || "") + " · " + esc(snap.vozNome || "") +
+      "</small></span></button>" +
+      (snap.status === "gerando" || snap.status === "conferindo" ||
+       snap.status === "preparando"
+        ? '<button type="button" class="prep-pill-btn" id="prep-pill-pausar" ' +
+          'aria-label="Pausar preparação">' + icone("pause") + "</button>"
+        : snap.retomavel
+          ? '<button type="button" class="prep-pill-btn" ' +
+            'id="prep-pill-continuar" aria-label="Continuar preparação">' +
+            icone("play_arrow", "fill") + "</button>"
+          : snap.status === "pronto"
+            ? '<button type="button" class="prep-pill-btn" ' +
+              'id="prep-pill-ouvir" aria-label="Ouvir agora">' +
+              icone("play_arrow", "fill") + "</button>" : "") +
+      '<button type="button" class="prep-pill-btn" id="prep-pill-fechar" ' +
+      'aria-label="Ocultar aviso da preparação">' + icone("close") +
+      "</button>" +
+      '<span class="prep-pill-barra" aria-hidden="true"><i style="width:' +
+      snap.percentual + '%"></i></span>';
+    $("#prep-pill-abrir").addEventListener("click", function () {
+      abrirPreparacao(livroPorId(snap.livroId) || prepLivro, snap.escopo);
+    });
+    var pausar = $("#prep-pill-pausar");
+    if (pausar) pausar.addEventListener("click", function () {
+      Player.pausarPreGeracao();
+    });
+    var continuar = $("#prep-pill-continuar");
+    if (continuar) continuar.addEventListener("click", function () {
+      Player.continuarPreGeracao().catch(function (e) {
+        toast(erroAmigavel(e, "Não consegui continuar a preparação."));
+      });
+    });
+    var ouvir = $("#prep-pill-ouvir");
+    if (ouvir) ouvir.addEventListener("click", function () {
+      ouvirPreparacao(snap);
+    });
+    $("#prep-pill-fechar").addEventListener("click", function () {
+      if (snap.status === "cancelado" || snap.status === "erro" ||
+          snap.status === "pronto") {
+        if (Player.descartarPreGeracao) Player.descartarPreGeracao();
+      } else {
+        prepPillOcultaId = snap.id;
+        renderPrepPill(estadoPlayer());
+      }
+    });
+  }
+  function aoMudarPreparacao(st) {
+    var snap = snapPre(st);
+    renderPrepPill(st);
+    if (prepModalAberto && prepModo === "progresso") {
+      atualizarModalPreparacao(snap, false);
+    }
+    var statusDetalhe = $("#pregerar-status");
+    if (statusDetalhe && snap &&
+        String(snap.livroId) === String(livroAtualId)) {
+      statusDetalhe.textContent = textoStatusPre(snap) +
+        (prepAtiva(snap) ? " " + snap.percentual + "% · faltam " +
+          fmtEtaPre(snap.etaSegundos) + "." : "");
+    }
+    var chave = snap ? snap.id + ":" + snap.status : "";
+    if (snap && chave !== prepUltimoJobStatus) {
+      var anterior = prepUltimoJobStatus;
+      prepUltimoJobStatus = chave;
+      if (anterior && anterior.indexOf(snap.id + ":") === 0) {
+        if (snap.status === "pronto") {
+          toast("Preparação pronta: ouvir sem espera.");
+          if (prepAguardando && navigator.vibrate) navigator.vibrate(60);
+        } else if (snap.status === "erro") {
+          toast(snap.erro || "A preparação falhou.");
+        }
+      }
+    }
+  }
+
+
   /* ---------------- player ---------------- */
   function estadoPlayer() { return (Player && Player.state) || {}; }
   function statusVozPlayer(st) {
@@ -3946,6 +4549,7 @@ return html;
     if (appEl) appEl.inert = true;
     var fechar = $("#player-fechar");
     if (fechar) fechar.focus();
+    renderPrepPill(estadoPlayer());
   }
   function fecharPlayer() {
     playerAberto = false;
@@ -3955,6 +4559,7 @@ return html;
     if (appEl) appEl.inert = false;
     var mini = $("#mini-abrir");
     if (mini && !$("#mini-player").hidden) mini.focus();
+    renderPrepPill(estadoPlayer());
   }
   function sincronizarDesfoquePlayer() {
     var slider = $("#player-desfoque");
@@ -4216,6 +4821,10 @@ return html;
       '<button type="button" class="player-chip" id="player-voz" aria-label="Escolher a voz da narração. Atual: ' +
       esc(nomeVozAtualPlayer()) + '">' + icone("graphic_eq") +
       '<span id="player-voz-nome">Voz · ' + esc(nomeVozAtualPlayer()) + "</span></button>" +
+      '<button type="button" class="player-chip" id="player-preparar" ' +
+      'aria-label="Preparar áudio para ouvir sem espera">' +
+      icone("download") + '<span id="player-preparar-rotulo">' +
+      esc(rotuloChipPreparar(st)) + "</span></button>" +
       '<button type="button" class="player-chip" id="player-marcar">' + icone("bookmark_add") + " Marcar</button>" +
       '<button type="button" class="player-chip" id="player-capitulos">' +
       icone("playlist_play") + " Capítulos</button>" +
@@ -4267,6 +4876,9 @@ return html;
     $("#player-velocidade").addEventListener("click", menuVelocidade);
     $("#player-sono").addEventListener("click", menuSono);
     $("#player-marcar").addEventListener("click", dialogoMarcador);
+    $("#player-preparar").addEventListener("click", function () {
+      abrirPreparacao(livroTocando(), "capitulo");
+    });
     $("#player-voz").addEventListener("click", function () { menuVozesPlayer(); });
     $("#player-cap-ant").addEventListener("click", function () { trocarCapitulo(-1); });
     $("#player-cap-prox").addEventListener("click", function () { trocarCapitulo(1); });
@@ -4464,6 +5076,15 @@ return html;
     }
     var vozChip = $("#player-voz-nome");
     if (vozChip) vozChip.textContent = "Voz · " + nomeVozAtualPlayer();
+    var prepChip = $("#player-preparar-rotulo");
+    if (prepChip) prepChip.textContent = rotuloChipPreparar(st);
+    var prepBtn = $("#player-preparar");
+    if (prepBtn) {
+      var snapChip = snapPre(st);
+      prepBtn.classList.toggle("ativo", !!snapChip &&
+        String(snapChip.livroId) === String(st.bookId) &&
+        (prepAtiva(snapChip) || snapChip.status === "pronto"));
+    }
     var statusPlayer = $("#player-status");
     if (statusPlayer) {
       var textoStatus = statusVozPlayer(st);
@@ -5177,6 +5798,7 @@ return html;
   function aoMudarPlayer(st) {
     st = st || estadoPlayer();
     renderMiniPlayer();
+    aoMudarPreparacao(st);
     // cor da capa no site todo só enquanto toca; parou, volta ao índigo/violeta
     if (st.tocando && settings.corDaCapa) {
       var l = livroTocando();
