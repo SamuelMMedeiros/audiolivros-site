@@ -12,18 +12,7 @@
   navigator.storage.estimate().then(function(e){if(e&&e.usage>50*1024*1024)persist()}).catch(function(){})}
  addEventListener("beforeinstallprompt",function(e){e.preventDefault();deferred=e;emit()});
  addEventListener("appinstalled",function(){deferred=null;persist();emit()});
- /* Ícones só aparecem com a fonte confirmada (CSS esconde .msr até
-    lá): fonte que falhou vira espaço vazio, nunca ligatura cortada. */
- /* fonts.check() mente p/ família desconhecida (retorna true sem
-    fonte nenhuma): só o load() resolvendo com faces prova. */
- function confirmarIcones(faces){try{
-  if(faces&&faces.length)document.documentElement.classList.add("icones-ok");
- }catch(e){}}
- if(document.fonts&&document.fonts.load){
-  var tentarIcones=function(){document.fonts.load('24px "Material Symbols Rounded"').then(confirmarIcones).catch(function(){})};
-  tentarIcones();addEventListener("load",tentarIcones);addEventListener("online",tentarIcones);
- }
- if("serviceWorker" in navigator)addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){})});
+ if("serviceWorker" in navigator)addEventListener("load",function(){navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).catch(function(){})});
  if(standalone())persist();
  addEventListener("load",persistSeGrande);
  window.AudiolivrosPWA={persistir:persist,installed:standalone,canInstall:function(){return !!deferred},

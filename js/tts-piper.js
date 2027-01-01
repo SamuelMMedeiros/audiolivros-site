@@ -210,6 +210,7 @@
     var v = byId(id);
     if (!v) return Promise.reject(new Error('Voz desconhecida.'));
     if (baixando[v.chave]) return Promise.reject(new Error('Essa voz já está baixando.'));
+    if (window.AudiolivrosPWA) AudiolivrosPWA.persistir();
     var controller = new AbortController();
     baixando[v.chave] = controller;
     var signal = controller.signal;
@@ -231,9 +232,16 @@
     var baixarMotor = Promise.all(motorUrls.map(function (u) {
       return fetch(u, { signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('motor');
-        return r.arrayBuffer().then(function (buf) {
-          bytesMotor += buf.byteLength; progresso(); return null;
-        });
+        var copiaMotor = r.clone();
+        var guardarMotor = window.caches
+          ? caches.open('audiolivros-motor-v2')
+              .then(function (c) { return c.put(u, copiaMotor); })
+              .catch(function () {})
+          : Promise.resolve();
+        return Promise.all([r.arrayBuffer(), guardarMotor])
+          .then(function (parts) {
+            bytesMotor += parts[0].byteLength; progresso(); return null;
+          });
       }).catch(function (e) {
         if (e && e.name === 'AbortError') throw e;
         throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
@@ -360,7 +368,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=20');
+    worker = new Worker('js/tts-worker.js?v=21');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

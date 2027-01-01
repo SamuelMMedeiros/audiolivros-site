@@ -55,6 +55,9 @@
     # popup de login do Google e iframes. Sem isso o Kokoro/Piper roda
     # em 1 thread no celular e a frase demora dezenas de segundos.
     Document-Isolation-Policy = "isolate-and-credentialless"
+    Cross-Origin-Opener-Policy = "same-origin-allow-popups"
+    Cross-Origin-Embedder-Policy = "credentialless"
+    Cross-Origin-Resource-Policy = "same-origin"
     X-Content-Type-Options = "nosniff"
     X-Robots-Tag = "noindex, nofollow"
     Referrer-Policy = "strict-origin-when-cross-origin"

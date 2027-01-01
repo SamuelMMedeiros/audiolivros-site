@@ -57,38 +57,57 @@ function fetchBuffer(url) {
   return caches.open(MOTOR_CACHE).then(function (c) {
     return c.match(url);
   }).then(function (guardado) {
-    return guardado ? guardado.arrayBuffer() : daRede();
+    return guardado ? guardado.arrayBuffer().then(function (b) {
+      return b.byteLength ? b : daRede();
+    }) : daRede();
   }).catch(daRede);
+}
+
+
+/* Script do motor pelo cache explícito (blob): o SW não intercepta
+   cross-origin e nunca mais apaga este cache. Sem rede e com motor
+   baixado, abre offline; sem cache, baixa uma vez e guarda. */
+function carregarScriptMotor(url) {
+  return fetchBuffer(url).then(function (buf) {
+    var blob = new Blob([buf], { type: 'text/javascript' });
+    importScripts(URL.createObjectURL(blob));
+  });
+}
+function blobUrl(buf, tipo) {
+  return URL.createObjectURL(new Blob([buf], { type: tipo }));
 }
 
 function ensureRuntime() {
   if (ort && phonWasm && phonData) return Promise.resolve();
-  if (!ort) {
-    importScripts(ORT_BASE + 'ort.webgpu.min.js');
+  var prepararOrt = ort ? Promise.resolve() : Promise.all([
+    carregarScriptMotor(ORT_BASE + 'ort.min.js'),
+    fetchBuffer(ORT_BASE + 'ort-wasm-simd-threaded.wasm'),
+    fetchBuffer(ORT_BASE + 'ort-wasm-simd-threaded.mjs')
+  ]).then(function (parts) {
     ort = self.ort;
     if (!ort) throw new Error('motor de voz não carregou');
-    /* Threads pelo tier: aparelho fraco roda 1 (sem contenção),
-       os demais 2 — 4 threads disputavam CPU com a reprodução. */
     var nucleos = navigator.hardwareConcurrency || 1;
-    ort.env.wasm.numThreads = !self.crossOriginIsolated || nucleos <= 4 ||
+    ort.env.wasm.numThreads = !self.crossOriginIsolated ||
       (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 1
-      : nucleos >= 8 ? 3 : 2;
+      : nucleos >= 6 ? 4 : nucleos >= 4 ? 2 : 1;
     ort.env.wasm.proxy = false;
-    ort.env.wasm.wasmPaths = ORT_BASE;
-  }
-  if (!phonWasm || !phonData) {
+    ort.env.wasm.wasmPaths = {
+      wasm: blobUrl(parts[1], 'application/wasm'),
+      mjs: blobUrl(parts[2], 'text/javascript')
+    };
+  });
+  return prepararOrt.then(function () {
+    if (phonWasm && phonData) return null;
     return Promise.all([
       fetchBuffer(PHON_BASE + 'piper_phonemize.wasm'),
-      fetchBuffer(PHON_BASE + 'piper_phonemize.data')
+      fetchBuffer(PHON_BASE + 'piper_phonemize.data'),
+      typeof self.createPiperPhonemize === 'function'
+        ? Promise.resolve() : carregarScriptMotor(PHON_BASE + 'piper_phonemize.js')
     ]).then(function (parts) {
       phonWasm = parts[0];
       phonData = parts[1];
-      if (typeof self.createPiperPhonemize !== 'function') {
-        importScripts(PHON_BASE + 'piper_phonemize.js');
-      }
     });
-  }
-  return Promise.resolve();
+  });
 }
 
 function newPhonemizer() {

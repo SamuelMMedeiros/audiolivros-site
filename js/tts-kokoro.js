@@ -175,13 +175,12 @@
   function download(onProgress) {
     if (baixando) return Promise.reject(new Error('As vozes já estão baixando.'));
     if (isDownloaded()) return Promise.resolve(list());
+    if (window.AudiolivrosPWA) AudiolivrosPWA.persistir();
     var controller = new AbortController();
     baixando = controller;
     var signal = controller.signal;
     var motorUrls = [
-      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.js',
-      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.wasm',
-      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.mjs',
+      'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js',
       'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm',
       'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.mjs',
       'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.js',
@@ -191,8 +190,14 @@
     var baixarMotor = Promise.all(motorUrls.map(function (u) {
       return fetch(u, { signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('motor');
-        // Consome o corpo (o SW guarda no cache do motor p/ offline).
-        return r.arrayBuffer().then(function (buf) {
+        var copiaMotor = r.clone();
+        var guardarMotor = window.caches
+          ? caches.open('audiolivros-motor-v2')
+              .then(function (c) { return c.put(u, copiaMotor); })
+              .catch(function () {})
+          : Promise.resolve();
+        return Promise.all([r.arrayBuffer(), guardarMotor])
+          .then(function (parts) { var buf = parts[0];
           bytesMotor += buf.byteLength; progresso(0); return null;
         });
       }).catch(function (e) {
@@ -200,7 +205,7 @@
         throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
       });
     }));
-    var totalBytes = MODELO_BYTES + BIN_BYTES * BINS_BASE.length + MOTOR_MB * 1000000;
+    var totalBytes = MODELO_BYTES + BIN_BYTES * BINS.length + MOTOR_MB * 1000000;
     var bytesMotor = 0;
     function progresso(recebidoModelo) {
       if (onProgress) onProgress(Math.min(totalBytes, recebidoModelo + bytesMotor), totalBytes);
@@ -249,12 +254,12 @@
           '(prefira o Wi-Fi) e toque em baixar de novo.');
       });
     }
-    /* Só os bins base no download: estilos expressivos (0,5 MB
-       cada) descem sob demanda, só o da voz usada. */
+    /* Todos os bins no download (0,5 MB cada): Sofia/Marina não
+       pagam download escondido no play. */
     return conferirQuota(totalBytes).then(function () {
       return Promise.all([
       baixarModeloParaOpfs(),
-      Promise.all(BINS_BASE.map(function (b) {
+      Promise.all(BINS.map(function (b) {
         return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES, signal, null);
       })),
       baixarMotor
@@ -275,7 +280,7 @@
             return w.write(blob).then(function () { return w.close(); });
           });
         }
-        return Promise.all(BINS_BASE.map(function (b, i) {
+        return Promise.all(BINS.map(function (b, i) {
           return gravar('kokoro-' + b + '.bin', bins[i]);
         }));
       });
@@ -324,7 +329,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=10');
+    worker = new Worker('js/tts-kokoro-worker.js?v=11');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];

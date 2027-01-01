@@ -1860,7 +1860,7 @@
       }
       var limiteWatchdog = motorDaFrase === 'online' ? 15000
         : quente
-          ? Math.min(15000, Math.max(8000,
+          ? Math.min(30000, Math.max(12000,
               pedacos[indice].length * rtf * 2 + 4000))
           : motorDaFrase === 'kokoro' ? 130000
           : Math.min(40000, Math.max(25000,
@@ -1979,12 +1979,13 @@
       failedNeuralVoices[failedId] = true;
       failedAte[failedId] = Date.now() + 120000; // expira: próximo play tenta
     }
-    /* Duas vozes do mesmo motor falhando = motor, não voz: aposenta
-       o motor p/ não tentar o catálogo inteiro em série. */
+    /* Dora/Sofia/Marina são o MESMO motor Kokoro: falhar uma e
+       tentar outra alias só repete o cold start em série. Aposenta
+       o motor já na primeira falha; outra família assume. */
     if (failedId) falhaExpirada(failedId);
     var mesmoMotorFalhas = failedId ? Object.keys(failedNeuralVoices)
       .filter(function (id) { return motorKey(id) === motorKey(failedId); }).length : 0;
-    if (failedId && (motorFailure || mesmoMotorFalhas >= 2)) {
+    if (failedId) {
       failedNeuralMotors[motorKey(failedId)] = true;
       failedAte['motor:' + motorKey(failedId)] = Date.now() + 120000;
       warmNeuralMotors[motorKey(failedId)] = false;
