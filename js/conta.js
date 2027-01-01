@@ -44,6 +44,11 @@
     });
   }
 
+  function comTeto(promise, ms, mensagem) {
+    return Promise.race([promise, new Promise(function (_, reject) {
+      setTimeout(function () { reject(new Error(mensagem)); }, ms);
+    })]);
+  }
   function loadClient() {
     if (client) return Promise.resolve(client);
     if (clientPromise) return clientPromise;
@@ -77,8 +82,13 @@
       var s = document.createElement('script');
       s.src = SUPABASE_JS;
       s.async = true;
-      s.onload = criar;
+      var timerScript = setTimeout(function () {
+        clientPromise = null;
+        reject(new Error('O serviço de conta demorou demais. Use sem conta ou tente de novo.'));
+      }, 10000);
+      s.onload = function () { clearTimeout(timerScript); criar(); };
       s.onerror = function () {
+        clearTimeout(timerScript);
         clientPromise = null;
         reject(new Error('Não carregou o serviço de conta. Confira a conexão e tente de novo.'));
       };
@@ -247,7 +257,7 @@
     verificarServico: function () {
       if (!ativo()) return Promise.resolve(false);
       var ctrl = ('AbortController' in window) ? new AbortController() : null;
-      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 4000) : null;
       return fetch(CFG.supabaseUrl + '/auth/v1/health', {
         headers: { apikey: CFG.supabasePublishableKey },
         signal: ctrl ? ctrl.signal : undefined
@@ -289,9 +299,12 @@
     // resolve com o perfil ou null. Sem conta ativada, nem chama rede.
     init: function () {
       if (!ativo()) return Promise.resolve(null);
-      return loadClient().then(function (sb) {
+      /* Sessão lenta não prende a abertura nem apaga a conta
+         salva: estoura o teto, resolve null e o onAuthStateChange
+         avisa depois se a sessão aparecer. */
+      return comTeto(loadClient().then(function (sb) {
         return sb.auth.getSession();
-      }).then(function (res) {
+      }), 6000, 'sessão demorou').then(function (res) {
         var session = res && res.data && res.data.session;
         user = session && session.user ? session.user : null;
         if (user) agendarSync(800);

@@ -33,7 +33,8 @@
     passoVoltar: 15,          // segundos
     passoAvancar: 15,         // segundos
     velocidadePadrao: 1.0,
-    sonoPadrao: 30,           // minutos do timer de sono
+    sonoPadrao: 0,            // 0 = desligado; timer só se a pessoa ligar
+    sonoPadraoV2Aplicada: false,
     sonoFade: true,           // baixar o volume no fim do timer
     retomarAoAbrir: true,
     modoCarro: false,
@@ -97,6 +98,47 @@
     return out;
   }
 
+  function clampNum(v, min, max, padrao) {
+    v = Number(v);
+    return isFinite(v) ? Math.min(max, Math.max(min, v)) : padrao;
+  }
+  /* Ajuste salvo/backup adulterado não entra fora da faixa nem com
+     enum inventado (velocidade 99, sono -999, tema qualquer). */
+  function sanearSettings(c) {
+    c.passoVoltar = clampNum(c.passoVoltar, 5, 60, 15);
+    c.passoAvancar = clampNum(c.passoAvancar, 5, 60, 15);
+    c.velocidadePadrao = clampNum(c.velocidadePadrao, 0.5, 3, 1);
+    c.sonoPadrao = [-1, 0, 5, 10, 15, 30, 45, 60].indexOf(Number(c.sonoPadrao)) >= 0
+      ? Number(c.sonoPadrao) : 0;
+    c.ritmoVoz = clampNum(c.ritmoVoz, 0.5, 1.5, 1);
+    c.tomVoz = clampNum(c.tomVoz, 0.5, 1.5, 1);
+    c.desfoque = clampNum(c.desfoque, 0, 1, 0.55);
+    c.fonte = clampNum(c.fonte, 0.85, 1.3, 1);
+    c.fonteLeitura = clampNum(c.fonteLeitura, 14, 24, 17);
+    c.capitulosFrente = Math.round(clampNum(c.capitulosFrente, 0, 10, 1));
+    c.tamanhoCards = [0, 1, 2].indexOf(Number(c.tamanhoCards)) >= 0
+      ? Number(c.tamanhoCards) : 1;
+    if (['SISTEMA', 'CLARO', 'ESCURO'].indexOf(c.tema) < 0) c.tema = 'SISTEMA';
+    if (['RECENTES', 'TITULO', 'AUTOR', 'PROGRESSO'].indexOf(c.ordenacao) < 0) {
+      c.ordenacao = 'RECENTES';
+    }
+    c.vozesFavoritas = (Array.isArray(c.vozesFavoritas) ? c.vozesFavoritas : [])
+      .filter(function (x) { return typeof x === 'string' && x.length <= 80; })
+      .slice(0, 100);
+    if (!c.filtroVozes || typeof c.filtroVozes !== 'object') {
+      c.filtroVozes = { busca: '', filtros: [] };
+    }
+    c.filtroVozes.busca = String(c.filtroVozes.busca || '').slice(0, 120);
+    c.filtroVozes.filtros = (Array.isArray(c.filtroVozes.filtros)
+      ? c.filtroVozes.filtros : []).filter(function (x) {
+        return typeof x === 'string' && x.length <= 40;
+      }).slice(0, 10);
+    if (typeof c.vozPadrao !== 'string' || c.vozPadrao.length > 120) {
+      c.vozPadrao = 'kokoro:dora';
+    }
+    return c;
+  }
+
   var Settings = {
     load: function () {
       try {
@@ -113,6 +155,14 @@
           merged.vozPadrao = 'kokoro:dora';
           Settings.save(merged);
         }
+        if (!merged.sonoPadraoV2Aplicada) {
+          /* Sono padrão era 30 min de fábrica: todo play armava o
+             timer (e o fade) sem a pessoa pedir. Migração única
+             desliga; quem quiser liga em Ajustes/player. */
+          merged.sonoPadraoV2Aplicada = true;
+          if (Number(merged.sonoPadrao) === 30) merged.sonoPadrao = 0;
+          Settings.save(merged);
+        }
         if (!merged.doraPadraoV2Aplicada) {
           // Samuel pediu a Dora como padrão e ela não veio para quem
           // já tinha outra voz ativa (ex.: Faber baixada). Esta
@@ -123,13 +173,13 @@
           merged.vozPadrao = 'kokoro:dora';
           Settings.save(merged);
         }
-        return merged;
+        return sanearSettings(merged);
       } catch (e) {
         return cloneDefaults();
       }
     },
     save: function (s) {
-      var clean = mergeSettings(DEFAULT_SETTINGS, s || {});
+      var clean = sanearSettings(mergeSettings(DEFAULT_SETTINGS, s || {}));
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(clean));
       } catch (e) { /* armazenamento cheio/bloqueado: segue sem salvar */ }
@@ -634,36 +684,85 @@
       if (!data || !Array.isArray(data.livros)) {
         return Promise.reject(new Error('Arquivo de backup inválido (sem a lista de livros).'));
       }
+      /* Tetos anti-backup-monstro: arquivo adulterado não enche o
+         IndexedDB nem trava a aba com milhões de frases. */
+      var capitulosBrutos = Array.isArray(data.capitulos) ? data.capitulos : [];
+      var marcadoresBrutos = Array.isArray(data.marcadores) ? data.marcadores : [];
+      var totalFrases = 0, totalChars = 0;
+      capitulosBrutos.forEach(function (ch) {
+        var frases = ch && Array.isArray(ch.frases) ? ch.frases : [];
+        totalFrases += frases.length;
+        frases.forEach(function (f) { totalChars += String(f || '').length; });
+      });
+      if (data.livros.length > 500 || capitulosBrutos.length > 20000 ||
+          marcadoresBrutos.length > 20000 || totalFrases > 2000000 ||
+          totalChars > 200 * 1000 * 1000) {
+        return Promise.reject(new Error(
+          'Backup grande demais para importar aqui (limite de 500 livros).'));
+      }
+      function textoCurto(v, max) { return String(v == null ? '' : v).slice(0, max); }
+      function sanearLivro(raw) {
+        var book = {};
+        ['titulo', 'autor', 'isbn', 'sinopse', 'serie', 'editora', 'colecao',
+         'formato', 'vozId'].forEach(function (k) {
+          book[k] = textoCurto(raw[k], k === 'sinopse' ? 5000 : 300);
+        });
+        book.numeroSerie = clampNum(raw.numeroSerie, 0, 10000, 0) || '';
+        book.ano = clampNum(raw.ano, 0, 3000, 0) || '';
+        book.paginas = Math.round(clampNum(raw.paginas, 0, 100000, 0));
+        book.status = ['QUERO_OUVIR', 'OUVINDO', 'OUVIDO'].indexOf(raw.status) >= 0
+          ? raw.status : 'QUERO_OUVIR';
+        book.velocidade = clampNum(raw.velocidade, 0.5, 3, 1);
+        book.capituloAtual = Math.round(clampNum(raw.capituloAtual, 0, 100000, 0));
+        book.fraseAtual = Math.round(clampNum(raw.fraseAtual, 0, 1000000, 0));
+        book.totalFrases = Math.round(clampNum(raw.totalFrases, 0, 2000000, 0));
+        book.totalCapitulos = Math.round(clampNum(raw.totalCapitulos, 0, 20000, 0));
+        book.adicionadoEm = clampNum(raw.adicionadoEm, 0, Date.now(), Date.now());
+        book.ultimoPlay = clampNum(raw.ultimoPlay, 0, Date.now(), 0);
+        book.duracaoEstimadaMs = clampNum(raw.duracaoEstimadaMs, 0, 1e12, 0);
+        book.corCapa = /^#[0-9a-f]{6}$/i.test(String(raw.corCapa || ''))
+          ? raw.corCapa : '';
+        return book;
+      }
       var chaptersByBook = {};
-      (data.capitulos || []).forEach(function (ch) {
-        (chaptersByBook[ch.livroId] = chaptersByBook[ch.livroId] || []).push(ch);
+      capitulosBrutos.forEach(function (ch) {
+        if (!ch || typeof ch !== 'object') return;
+        (chaptersByBook[ch.livroId] = chaptersByBook[ch.livroId] || []).push({
+          indice: Math.round(clampNum(ch.indice, 0, 20000, 0)),
+          titulo: textoCurto(ch.titulo, 300),
+          frases: (Array.isArray(ch.frases) ? ch.frases : [])
+            .map(function (f) { return textoCurto(f, 20000); })
+        });
       });
       var bookmarksByBook = {};
-      (data.marcadores || []).forEach(function (b) {
-        (bookmarksByBook[b.livroId] = bookmarksByBook[b.livroId] || []).push(b);
+      marcadoresBrutos.forEach(function (b) {
+        if (!b || typeof b !== 'object') return;
+        (bookmarksByBook[b.livroId] = bookmarksByBook[b.livroId] || []).push({
+          capitulo: Math.round(clampNum(b.capitulo, 0, 20000, 0)),
+          frase: Math.round(clampNum(b.frase, 0, 1000000, 0)),
+          nota: textoCurto(b.nota, 1000),
+          trecho: textoCurto(b.trecho, 2000),
+          criadoEm: clampNum(b.criadoEm, 0, Date.now(), Date.now())
+        });
       });
 
       var count = 0;
       var chain = Promise.resolve();
-      data.livros.forEach(function (raw) {
+      data.livros.forEach(function (rawBruto) {
         chain = chain.then(function () {
-          var book = Object.assign({}, raw);
-          var oldId = book.id;
-          delete book.id;
-          if (book.capaBlob && book.capaBlob.__blob) {
-            try {
-              var blob = base64ToBlob(book.capaBlob);
-              // Confere os magic bytes: tipo declarado no backup não basta.
-              book.capaBlob = blob; // validado logo abaixo, de forma assíncrona
-            } catch (e) { book.capaBlob = null; }
-          } else if (!book.capaBlob || typeof book.capaBlob.arrayBuffer !== 'function') {
+          var raw = rawBruto && typeof rawBruto === 'object' ? rawBruto : {};
+          var book = sanearLivro(raw);
+          var oldId = raw.id;
+          if (raw.capaBlob && raw.capaBlob.__blob &&
+              typeof raw.capaBlob.base64 === 'string' &&
+              raw.capaBlob.base64.length <= 14 * 1024 * 1024) {
+            try { book.capaBlob = base64ToBlob(raw.capaBlob); }
+            catch (e) { book.capaBlob = null; }
+          } else {
             book.capaBlob = null;
           }
-          // URL remota de capa: só host conhecido/data: de imagem
-          // fica como registro; o resto é descartado. A interface
-          // nunca exibe hotlink (placeholder/blob local).
-          book.capaUrl = safeCoverUrl(book.capaUrl);
-          var validateCover = book.capaBlob && typeof book.capaBlob.arrayBuffer === 'function'
+          book.capaUrl = safeCoverUrl(raw.capaUrl);
+          var validateCover = book.capaBlob
             ? book.capaBlob.slice(0, 16).arrayBuffer().then(function (buf) {
                 var type = imageTypeFromBytes(new Uint8Array(buf));
                 if (!type || book.capaBlob.size > 10 * 1024 * 1024) book.capaBlob = null;
@@ -676,28 +775,37 @@
             count++;
             var chapters = (chaptersByBook[oldId] || [])
               .slice()
-              .sort(function (a, b) { return a.indice - b.indice; });
+              .sort(function (a, b) { return a.indice - b.indice; })
+              .slice(0, 5000);
             var jobs = [DB.putChapters(newId, chapters)];
-            (bookmarksByBook[oldId] || []).forEach(function (b) {
-              var copy = Object.assign({}, b, { livroId: newId });
-              delete copy.id;
-              jobs.push(DB.addBookmark(copy));
+            (bookmarksByBook[oldId] || []).slice(0, 5000).forEach(function (b) {
+              jobs.push(DB.addBookmark(Object.assign({}, b, { livroId: newId })));
             });
             return Promise.all(jobs);
           });
         });
       });
       return chain.then(function () {
-        // Restaura as configurações exportadas, mantendo a conta atual
-        // (backup não finge login nem sessão).
         if (data.configuracoes && typeof data.configuracoes === 'object') {
-          var restored = mergeSettings(DEFAULT_SETTINGS, data.configuracoes);
-          restored.conta = Settings.load().conta;
+          var atuais = Settings.load();
+          var restored = sanearSettings(
+            mergeSettings(DEFAULT_SETTINGS, data.configuracoes));
+          restored.conta = atuais.conta;
+          /* Consentimento NÃO viaja no backup: importar arquivo de
+             outra pessoa/aparelho não liga voz online nem
+             processamento rápido sem a pessoa concordar aqui. */
+          restored.vozOnlinePermitida = atuais.vozOnlinePermitida;
+          restored.processamentoRapidoOnline = atuais.processamentoRapidoOnline;
           Settings.save(restored);
         }
-        var stats = data.estatisticas || [];
+        var stats = (Array.isArray(data.estatisticas) ? data.estatisticas : [])
+          .slice(0, 4000)
+          .filter(function (row) {
+            return row && /^\d{4}-\d{2}-\d{2}$/.test(String(row.dia || ''));
+          });
         return Promise.all(stats.map(function (row) {
-          return DB.mergeListeningSeconds(row.dia, row.segundos);
+          return DB.mergeListeningSeconds(row.dia,
+            clampNum(row.segundos, 0, 86400, 0));
         })).then(function () { return count; });
       });
     }

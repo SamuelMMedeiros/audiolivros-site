@@ -106,6 +106,7 @@
               }
               token = resp.access_token;
               tokenExpiraEm = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+              salvarConfig({ consentiuDrive: true });
               resolve(true);
             } else {
               reject(new Error('A conexão com o Drive foi cancelada.'));
@@ -115,7 +116,10 @@
             reject(new Error('A conexão com o Drive foi cancelada ou bloqueada.'));
           }
         });
-        tokenClient.requestAccessToken({ prompt: 'select_account consent' });
+        var jaConsentiu = !!config().consentiuDrive;
+        tokenClient.requestAccessToken({
+          prompt: jaConsentiu ? 'select_account' : 'select_account consent'
+        });
       });
     }).then(function () {
       return api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(limit,usage)')
@@ -134,18 +138,30 @@
     salvarConfig({ email: '' });
   }
 
-  // Revoga a permissão no Google (vale para todos os escopos deste
-  // app, inclusive o login Google). Arquivos NÃO são apagados.
+  /* Revoga a permissão no Google. Honesto: sem token em memória
+     não dá para revogar daqui (resolve false e a tela manda
+     conectar antes ou remover em myaccount.google.com); com token,
+     só resolve true quando o Google confirma no callback. */
   function revogar() {
     var atual = token;
-    desconectarLocal();
-    salvarConfig({ folderId: '', folderName: '', email: '' });
-    if (!atual) return Promise.resolve(true);
+    if (!atual) return Promise.resolve(false);
     return garantirGis().then(function () {
       return new Promise(function (resolve) {
-        google.accounts.oauth2.revoke(atual, function () { resolve(true); });
+        var feito = false;
+        var timer = setTimeout(function () {
+          if (!feito) { feito = true; resolve(false); }
+        }, 10000);
+        google.accounts.oauth2.revoke(atual, function () {
+          if (feito) return;
+          feito = true;
+          clearTimeout(timer);
+          desconectarLocal();
+          salvarConfig({ folderId: '', folderName: '', email: '',
+            consentiuDrive: false });
+          resolve(true);
+        });
       });
-    }).catch(function () { return true; });
+    }).catch(function () { return false; });
   }
 
   function api(url, options) {
@@ -153,7 +169,11 @@
     options.headers = Object.assign({}, options.headers || {}, {
       Authorization: 'Bearer ' + token
     });
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 30000) : null;
+    if (ctrl && !options.signal) options.signal = ctrl.signal;
     return fetch(url, options).then(function (res) {
+      if (timer) clearTimeout(timer);
       if (res.status === 401) {
         desconectarLocal();
         throw new Error('A permissão do Drive expirou. Conecte de novo para continuar.');

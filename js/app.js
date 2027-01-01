@@ -768,7 +768,8 @@
     var continuar = ordenar(livros.filter(function (l) { return statusLivro(l) === "ouvindo"; }));
     var quero = ordenar(livros.filter(function (l) { return statusLivro(l) === "quero-ouvir"; }));
     var concluidos = ordenar(livros.filter(function (l) { return statusLivro(l) === "concluido"; }));
-    var recentes = ordenar(livros).slice(0, paginaTamanho());
+    var recentesTodos = ordenar(livros);
+    var recentes = recentesTodos.slice(0, limitePrateleira.recentes || paginaTamanho());
     var colecoes = {};
     livros.forEach(function (l) { if (l.colecao) (colecoes[l.colecao] = colecoes[l.colecao] || []).push(l); });
 
@@ -787,7 +788,7 @@
     if (vis.queroOuvir) html += prateleiraHtml("quero", "Quero ouvir", "bookmark", quero);
     if (vis.colecoes) {
       Object.keys(colecoes).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); }).forEach(function (nome, i) {
-        html += prateleiraHtml("colecao-" + i + "-" + fold(nome).replace(/\W+/g, "-"), nome, "collections_bookmark", ordenar(colecoes[nome]));
+        html += prateleiraHtml("colecao-" + fold(nome).replace(/\W+/g, "-"), nome, "collections_bookmark", ordenar(colecoes[nome]));
       });
     }
     if (vis.series) {
@@ -797,7 +798,7 @@
         var daSerie = series[nome].slice().sort(function (a, b) {
           return (Number(a.numeroSerie) || 0) - (Number(b.numeroSerie) || 0);
         });
-        html += prateleiraHtml("serie-" + (prateleiraHtml._n=(prateleiraHtml._n||0)+1) + "-" + fold(nome).replace(/\W+/g, "-"), nome, "queue_music", daSerie);
+        html += prateleiraHtml("serie-" + fold(nome).replace(/\W+/g, "-"), nome, "queue_music", daSerie);
       });
     }
     if (vis.soTexto) {
@@ -816,7 +817,11 @@
             capaHtml(l) + '<span class="info"><b>' + esc(l.titulo || "Sem título") + "</b><span>" +
             esc(l.autor || "") + (rotulo ? " · " + rotulo : "") + "</span></span>" +
             icone("play_arrow") + "</button>";
-        }).join("") + "</div></section>";
+        }).join("") +
+        (recentesTodos.length > recentes.length
+          ? '<button type="button" class="btn btn-tonal mostrar-mais" data-mais="recentes">' +
+            icone("add") + " Mostrar mais (" + (recentesTodos.length - recentes.length) + ")</button>"
+          : "") + "</div></section>";
     }
     if (vis.concluidos) html += prateleiraHtml("concluidos", "Concluídos", "check", concluidos);
     if (html.indexOf("prateleira") < 0)
@@ -1073,7 +1078,9 @@
           });
           if (status && status.isConnected) {
             status.textContent = r.cancelado
-              ? "Pré-geração cancelada — o que já foi gerado ficou guardado."
+              ? "Pré-geração cancelada em " +
+                Math.round(r.feitos / Math.max(1, r.total) * 100) +
+                "% — o que já foi gerado ficou guardado."
               : "Pronto: áudio guardado neste aparelho. Ouvir agora não espera síntese.";
           }
           toast(r.cancelado ? "Pré-geração cancelada." : "Áudio pré-gerado e guardado.");
@@ -1499,6 +1506,24 @@
   }
   function vozId(v) { return v.id || v.voiceURI || v.nome || v.name || ""; }
   function vozNome(v) { return v.nome || v.name || "Voz do navegador"; }
+  function aplicarRitmoAgora() {
+    if (Player && Player.aplicarRitmo) Player.aplicarRitmo();
+  }
+  /* Desligar consentimento com a voz online tocando troca na hora
+     para a voz local/Dora, sem esperar a próxima frase. */
+  function aplicarConsentimentoVoz(chave) {
+    if (!Player || !Player.setVoice) return;
+    var atual = String(settings.vozPadrao || "");
+    if (chave === "processamentoRapidoOnline" &&
+        !settings.processamentoRapidoOnline && /^online:/.test(atual)) {
+      definirSetting("vozPadrao", "kokoro:dora");
+      Player.setVoice("kokoro:dora");
+      toast("Processamento online desligado. A narração voltou para a Dora Clara.");
+    } else if (chave === "vozOnlinePermitida" && !settings.vozOnlinePermitida &&
+        Player.state && Player.state.tocando) {
+      Player.setVoice(atual);
+    }
+  }
   async function renderVozes(main) {
     main.innerHTML =
       '<div class="cabecalho-pagina"><h1>Vozes</h1><p>14 vozes para ouvir e comparar: ' +
@@ -1581,6 +1606,8 @@
       b.addEventListener("click", function () {
         var chave = b.dataset.settingSwitch;
         definirSetting(chave, !settings[chave]);
+        vozesCache = null;
+        aplicarConsentimentoVoz(chave);
         renderVozes(main);
       });
     });
@@ -1590,6 +1617,10 @@
         var rotulo = $('[data-valor-de="' + chave + '"]', main);
         if (rotulo) rotulo.textContent = formatarValor(valor, r.dataset.formato);
         definirSetting(chave, valor);
+      });
+      r.addEventListener("change", function () {
+        if (r.dataset.settingSlider === "ritmoVoz" ||
+            r.dataset.settingSlider === "tomVoz") aplicarRitmoAgora();
       });
     });
     ligarFiltroVozes(main);
@@ -1623,12 +1654,15 @@
       if (btnLimpar) btnLimpar.addEventListener("click", async function () {
         if (!window.confirm("Apagar todos os áudios pré-gerados deste aparelho? " +
             "Livros e vozes baixadas ficam.")) return;
-        if (Player && Player.limparAudioCache) await Player.limparAudioCache();
-        toast("Áudios pré-gerados apagados.");
+        var limpou = Player && Player.limparAudioCache
+          ? await Player.limparAudioCache() : false;
+        toast(limpou ? "Áudios pré-gerados apagados."
+          : "Não consegui apagar todos os áudios agora. Tente de novo.");
         mostrarEspaco();
       });
     })();
     carregarAmostrasNovas().catch(function () { /* clique tenta de novo e avisa */ });
+    carregarAmostrasPiper().catch(function () { /* idem */ });
     renderCatalogoVozes(main);
     var vozes = await obterVozes();
     if (vista !== "vozes") return;
@@ -1678,7 +1712,7 @@
         v.padrao && vozId(v) !== "navegador-padrao" ? "Padrão do aparelho" : "",
         v.motivo || ""].filter(Boolean).join(" · ");
       var ativa = atual === String(id) && v.disponivel !== false;
-      return '<div class="voz-item' + (ativa ? " voz-ativa" : "") + '" role="radio" tabindex="0" aria-checked="' + (atual === String(id)) +
+      return '<div class="voz-item' + (ativa ? " voz-ativa" : "") +
         '" data-voz="' + esc(id) + '"><span class="voz-icone">' + icone("graphic_eq") + "</span>" +
         '<span class="info"><b>' + esc(vozNome(v)) + '</b><span class="selos-voz">' +
         '<span class="selo-voz">' + rotuloLocal + "</span>" +
@@ -1709,16 +1743,17 @@
           definirSetting("vozPadrao", item.dataset.voz);
           toast("Voz ativa para a narração.");
         }
+        var livroNav = livroTocando();
+        if (livroNav) { livroNav.vozId = settings.vozPadrao; DB.putBook(livroNav).catch(function () {}); }
+        if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
         renderVozes(main);
       }
       item.addEventListener("click", function (e) {
         if (e.target.closest("[data-testar-voz]")) return;
         escolher();
       });
-      item.addEventListener("keydown", function (e) {
-        if (e.target.closest("button")) return;
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); escolher(); }
-      });
+      /* Sem role=radio no card: o interruptor dentro dele é o
+         controle (radio com botão dentro confunde leitor de tela). */
     });
     $$("[data-testar-voz]", alvo).forEach(function (b) {
       b.addEventListener("click", function () {
@@ -1832,9 +1867,10 @@
         ? seloVoz("Baixada") : "") +
       (voz.tipo === "expressiva" ? seloVoz("Narra no aparelho") : "") +
       (piper && piper.baixada ? seloVoz("Baixada") : "") +
-      (voz.id === "piper:faber" && Player && Player.tierAparelho &&
-       Player.tierAparelho().nivel !== "forte"
-        ? seloVoz("Recomendada neste aparelho", "selo-uso") : "") +
+      (Player && Player.state && Player.state.vozEfetivaId === voz.id &&
+       Player.state.vozEscolhidaId && Player.state.vozEscolhidaId !== voz.id &&
+       Player.state.bookId != null
+        ? seloVoz("Tocando agora", "selo-uso") : "") +
       (emUso ? seloVoz(
         (voz.motor === "piper" && piper && piper.baixada) ||
         (voz.motor === "kokoro" && kokoroInfo(voz.id) && kokoroInfo(voz.id).baixada)
@@ -2052,11 +2088,12 @@
           [["#apagar-voz-sim", "sim"], ["#apagar-voz-nao", "nao"]]);
         if (escolha !== "sim") return;
         pararAmostras();
-        await KokoroVoices.remove();
+        var apagouKokoro = await KokoroVoices.remove();
         catalogoKokoro = KokoroVoices.list();
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
-        toast("Download das vozes Kokoro apagado deste aparelho. " +
-          "Baixe de novo quando quiser ouvir a Dora.");
+        toast(apagouKokoro
+          ? "Download das vozes Kokoro apagado deste aparelho. Baixe de novo quando quiser ouvir a Dora."
+          : "Não consegui apagar tudo agora. Feche o player e tente de novo.");
         if (vista === "vozes") renderVozes(main);
       });
     });
@@ -2070,12 +2107,13 @@
           [["#apagar-voz-sim", "sim"], ["#apagar-voz-nao", "nao"]]);
         if (escolha !== "sim") return;
         pararAmostras();
-        await PiperVoices.remove(b.dataset.neuralApagar);
+        var apagouPiper = await PiperVoices.remove(b.dataset.neuralApagar);
         if (String(settings.vozPadrao) === b.dataset.neuralApagar) {
           definirSetting("vozPadrao", "kokoro:dora");
         }
         if (Player && Player.setVoice) Player.setVoice(settings.vozPadrao);
-        toast("Voz apagada deste aparelho.");
+        toast(apagouPiper ? "Voz apagada deste aparelho."
+          : "Não consegui apagar esta voz agora. Feche o player e tente de novo.");
         if (vista === "vozes") renderVozes(main);
       });
     });
@@ -2090,31 +2128,45 @@
     });
   }
   var amostraPreviaAudio = null, amostraPreviaBtn = null;
-  /* Amostras das vozes novas (Kokoro/expressivas): MP3 em base64 em
-     js/amostras-novas.js (~1,9 MB), carregado SOB DEMANDA só ao
-     abrir a tela de Vozes — script same-origin versionado, a CSP
-     (script-src 'self') permite e o cache longo do netlify.toml
-     segura as próximas visitas. Falha de carga não é fingida: o
+  /* Amostras prontas em base64, TODAS sob demanda: vozes novas
+     (Kokoro/expressivas) em js/amostras-novas.js (~1,9 MB) e Piper
+     em js/amostras-vozes.js (~292 KB). Nenhuma entra no precache
+     nem na abertura do site; o script same-origin versionado só
+     carrega no clique da amostra, a CSP (script-src 'self')
+     permite, o service worker guarda em cache runtime e o cache
+     longo do netlify.toml segura as próximas visitas — offline
+     depois da primeira ouvida. Falha de carga não é fingida: o
      clique avisa e pode tentar de novo. */
-  var amostrasNovasPromise = null;
-  function carregarAmostrasNovas() {
-    if (window.AUDIOLIVROS_AMOSTRAS_NOVAS) return Promise.resolve();
-    if (amostrasNovasPromise) return amostrasNovasPromise;
-    amostrasNovasPromise = new Promise(function (resolve, reject) {
+  var amostrasPromises = {};
+  function carregarAmostras(src, globalNome) {
+    if (window[globalNome]) return Promise.resolve();
+    if (amostrasPromises[src]) return amostrasPromises[src];
+    amostrasPromises[src] = new Promise(function (resolve, reject) {
       var script = document.createElement("script");
-      script.src = "js/amostras-novas.js?v=14";
+      script.src = src;
       script.onload = function () {
-        if (window.AUDIOLIVROS_AMOSTRAS_NOVAS) resolve();
-        else { amostrasNovasPromise = null; reject(new Error("amostras vazias")); }
+        if (window[globalNome]) resolve();
+        else {
+          amostrasPromises[src] = null;
+          reject(new Error("amostras vazias"));
+        }
       };
       script.onerror = function () {
-        amostrasNovasPromise = null; // próxima tentativa recarrega
+        amostrasPromises[src] = null; // próxima tentativa recarrega
         script.remove();
         reject(new Error("amostras não carregaram"));
       };
       document.head.appendChild(script);
     });
-    return amostrasNovasPromise;
+    return amostrasPromises[src];
+  }
+  function carregarAmostrasNovas() {
+    return carregarAmostras("js/amostras-novas.js?v=14",
+      "AUDIOLIVROS_AMOSTRAS_NOVAS");
+  }
+  function carregarAmostrasPiper() {
+    return carregarAmostras("js/amostras-vozes.js?v=13",
+      "AUDIOLIVROS_AMOSTRAS");
   }
   /* Amostra pronta em base64: vozes novas (arquivo sob demanda) ou
      Piper antes do download. Tocar de novo pausa (inclusive durante
@@ -2159,22 +2211,26 @@
     amostraPreviaBtn = btn;
     var chaveNova = btn.dataset.amostraNova || "";
     var b64 = "";
-    if (chaveNova) {
-      if (!window.AUDIOLIVROS_AMOSTRAS_NOVAS)
-        btn.innerHTML = icone("schedule") + " Carregando amostra…";
-      try { await carregarAmostrasNovas(); }
-      catch (e) {
-        if (pedido !== amostraPedido) return;
-        amostraPreviaBtn = null;
-        if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
-        toast("Não consegui carregar a amostra agora. Tente de novo.");
-        return;
-      }
-      if (pedido !== amostraPedido) return; // outra amostra/navegação venceu
-      b64 = (window.AUDIOLIVROS_AMOSTRAS_NOVAS || {})[chaveNova] || "";
-    } else {
-      b64 = (window.AUDIOLIVROS_AMOSTRAS || {})[btn.dataset.amostraSrc] || "";
+    /* Novas e Piper seguem o mesmo caminho sob demanda, com o
+       mesmo guarda de pedido (outra amostra/navegação vence). */
+    var jaCarregadas = chaveNova
+      ? !!window.AUDIOLIVROS_AMOSTRAS_NOVAS
+      : !!window.AUDIOLIVROS_AMOSTRAS;
+    if (!jaCarregadas)
+      btn.innerHTML = icone("schedule") + " Carregando amostra…";
+    try {
+      await (chaveNova ? carregarAmostrasNovas() : carregarAmostrasPiper());
+    } catch (e) {
+      if (pedido !== amostraPedido) return;
+      amostraPreviaBtn = null;
+      if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
+      toast("Não consegui carregar a amostra agora. Tente de novo.");
+      return;
     }
+    if (pedido !== amostraPedido) return; // outra amostra/navegação venceu
+    b64 = chaveNova
+      ? (window.AUDIOLIVROS_AMOSTRAS_NOVAS || {})[chaveNova] || ""
+      : (window.AUDIOLIVROS_AMOSTRAS || {})[btn.dataset.amostraSrc] || "";
     if (!b64) {
       amostraPreviaBtn = null;
       if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
@@ -2266,6 +2322,7 @@
           .catch(function () { return PiperVoices.list(); });
         vozesCache = null;
       }
+      if (window.AudiolivrosPWA) AudiolivrosPWA.persistir();
       if (opcoes.aoBaixar) await opcoes.aoBaixar(v);
       else {
         toast("Voz " + v.nome + " baixada. Ouça a amostra e toque em “Usar esta voz”.");
@@ -2339,6 +2396,7 @@
       catalogoKokoro = await KokoroVoices.refresh()
         .catch(function () { return KokoroVoices.list(); });
       vozesCache = null;
+      if (window.AudiolivrosPWA) AudiolivrosPWA.persistir();
       if (opcoes.aoBaixar) await opcoes.aoBaixar();
       else {
         definirSetting("vozPadrao", vozId || "kokoro:dora");
@@ -2593,8 +2651,9 @@ return html;
         '<button type="button" class="btn btn-perigo" id="dlg-revogar">Revogar</button></div>');
       $("#dlg-revogar").addEventListener("click", async function () {
         fecharDialogo();
-        await Drive.revogar();
-        toast("Permissão revogada no Google.");
+        var revogou = await Drive.revogar();
+        toast(revogou ? "Permissão revogada no Google."
+          : "Não revoguei: conecte o Drive primeiro ou remova o acesso em myaccount.google.com.");
         atualizarDriveAjustes(main);
       });
     });
@@ -3316,6 +3375,10 @@ return html;
         var novo = !settings[chave];
         b.setAttribute("aria-checked", String(novo));
         definirSetting(chave, novo);
+        if (chave === "vozOnlinePermitida" || chave === "processamentoRapidoOnline") {
+          vozesCache = null;
+          aplicarConsentimentoVoz(chave);
+        }
         if (chave === "corDaCapa" && novo && Player && Player.state && Player.state.tocando)
           aplicarCorCapa(Player.state.capaUrl);
       });
@@ -3336,6 +3399,10 @@ return html;
         if (rotulo) rotulo.textContent = formatarValor(valor, r.dataset.formato);
         definirSetting(chave, valor);
         if (chave === "desfoque") sincronizarDesfoquePlayer();
+      });
+      r.addEventListener("change", function () {
+        if (r.dataset.settingSlider === "ritmoVoz" ||
+            r.dataset.settingSlider === "tomVoz") aplicarRitmoAgora();
       });
     });
     ligarDriveAjustes(main);
@@ -3367,11 +3434,16 @@ return html;
     } catch (e) { toast("Não consegui exportar o backup."); }
   }
   function importarBackup(file) {
+    if (file && file.size > 100 * 1024 * 1024) {
+      toast("Arquivo de backup grande demais (limite de 100 MB).");
+      return;
+    }
     abrirDialogo("<h2>Importar backup?</h2>" +
       "<p>Os livros do arquivo serão <b>adicionados</b> à biblioteca — importar o mesmo backup " +
       "de novo duplica os livros. Os ajustes do backup são restaurados (a conta atual é mantida) " +
       "e as estatísticas mesclam pelo maior valor de cada dia.</p>" +
-      "<p>O arquivo de backup contém o texto completo dos livros, sem criptografia.</p>" +
+      "<p>O arquivo de backup contém o texto completo dos livros, sem criptografia. " +
+      "Permissões de voz online não vêm do backup: continuam como estão neste aparelho.</p>" +
       '<div class="acoes"><button type="button" class="btn btn-texto" data-fechar>Cancelar</button>' +
       '<button type="button" class="btn btn-primario" id="dlg-importar-backup">' +
       icone("restore") + " Importar</button></div>");
@@ -3396,6 +3468,10 @@ return html;
     var d = $("#dialogo");
     d.className = "dialogo" + (classe ? " " + classe : "");
     $("#dialogo-corpo").innerHTML = html;
+    var titulo = $("#dialogo-corpo h2");
+    if (titulo) titulo.id = "dialogo-titulo";
+    d.setAttribute("aria-labelledby", titulo ? "dialogo-titulo" : "");
+    if (!titulo) d.removeAttribute("aria-labelledby");
     $$("[data-fechar]", d).forEach(function (b) {
       b.addEventListener("click", fecharDialogo);
     });
@@ -3517,7 +3593,9 @@ return html;
       '<p class="player-status" id="player-status" role="status" aria-live="polite">' +
       esc(statusVozPlayer(st)) + "</p>" +
       '<div class="player-progresso"><input type="range" id="player-frase" min="0" max="' +
-      Math.max(0, total - 1) + '" step="1" value="' + frase + '" aria-label="Posição no capítulo (frase)">' +
+      Math.max(0, total - 1) + '" step="1" value="' + frase +
+      '" aria-label="Posição no capítulo" aria-valuetext="Frase ' +
+      (total ? frase + 1 : 0) + " de " + total + '">' +
       '<div class="player-tempos"><span>Frase ' + (total ? frase + 1 : 0) + " de " + total + "</span>" +
       "<span>≈ " + fmtDuracao(Math.max(0, total - frase) * 0.07 / velocidade) + " restantes</span></div></div>" +
       '<div class="player-controles">' +
@@ -3528,9 +3606,14 @@ return html;
       '<button type="button" class="passo-btn" id="player-avancar" aria-label="Avançar ' + passoA + ' segundos">' +
       icone("replay") + "<b>" + passoA + "</b></button></div>" +
       '<div class="player-acoes">' +
-      '<button type="button" class="player-chip" id="player-velocidade">' + icone("speed") +
+      '<button type="button" class="player-chip" id="player-velocidade" aria-label="Velocidade da narração, ' +
+      String(velocidade).replace(".", ",") + ' vezes">' + icone("speed") +
       String(velocidade).replace(".", ",") + "×</button>" +
-      '<button type="button" class="player-chip' + (sonoAtivo ? " ativo" : "") + '" id="player-sono">' +
+      '<button type="button" class="player-chip' + (sonoAtivo ? " ativo" : "") +
+      '" id="player-sono" aria-label="Timer de sono' +
+      (st.sonoFimCapitulo ? ", fim do capítulo"
+        : st.sonoRestanteMs ? ", " + Math.ceil(st.sonoRestanteMs / 60000) + " minutos restantes"
+        : ", desligado") + '">' +
       icone("bedtime") + " Sono" +
       (st.sonoFimCapitulo ? " · fim do capítulo"
         : st.sonoRestanteMs ? " · " + Math.ceil(st.sonoRestanteMs / 60000) + " min" : "") + "</button>" +
@@ -3619,8 +3702,9 @@ return html;
     alvo.innerHTML = cap.frases.slice(janelaInicio, janelaFim).map(function (f, k) {
       var i = janelaInicio + k;
       return '<span class="frase' + (i === atual ? " atual" : "") +
-        '" data-frase="' + i + '"' + (i === atual ? ' tabindex="0"' : "") +
-        ' role="button" aria-label="Ouvir a partir desta frase">' +
+        '" data-frase="' + i + '" tabindex="' + (i === atual ? "0" : "-1") + '"' +
+        (i === atual ? ' aria-current="true"' : "") +
+        ' role="button" aria-label="Ouvir a partir da frase ' + (i + 1) + '">' +
         esc(f) + "</span> ";
     }).join("");
     if (!alvo.dataset.delegado) {
@@ -3659,6 +3743,8 @@ return html;
     if (slider && document.activeElement !== slider) {
       slider.max = Math.max(0, (st.totalFrases || 1) - 1);
       slider.value = st.frase || 0;
+      slider.setAttribute("aria-valuetext",
+        "Frase " + ((st.frase || 0) + 1) + " de " + (st.totalFrases || 0));
     }
     var tempos = $(".player-tempos");
     if (tempos) {
@@ -3701,9 +3787,17 @@ return html;
         renderAcompanhar();
       } else {
         var anterior = texto.querySelector('[data-frase="' + fraseDestacada + '"]');
-        if (anterior) anterior.classList.remove("atual");
+        if (anterior) {
+          anterior.classList.remove("atual");
+          anterior.removeAttribute("aria-current");
+          anterior.setAttribute("tabindex", "-1");
+        }
         var nova = texto.querySelector('[data-frase="' + (st.frase || 0) + '"]');
-        if (nova) nova.classList.add("atual");
+        if (nova) {
+          nova.classList.add("atual");
+          nova.setAttribute("aria-current", "true");
+          nova.setAttribute("tabindex", "0");
+        }
         fraseDestacada = st.frase || 0;
         if (settings.destaqueFrase !== false) rolarParaFraseAtual(true);
       }
@@ -3721,7 +3815,15 @@ return html;
     return /^voicestudio-/.test(id) ? "kokoro:dora" : id;
   }
   function nomeVozAtualPlayer() {
-    var id = idVozEfetivaPlayer();
+    var st = estadoPlayer();
+    if (st.bookId != null && st.vozEfetivaId && st.vozEscolhidaId &&
+        st.vozEfetivaId !== st.vozEscolhidaId) {
+      return nomeVozPorId(st.vozEscolhidaId) + " (tocando: " +
+        (st.vozEfetivaNome || nomeVozPorId(st.vozEfetivaId)) + ")";
+    }
+    return nomeVozPorId(idVozEfetivaPlayer());
+  }
+  function nomeVozPorId(id) {
     if (id === "navegador-padrao") return "Reserva do aparelho";
     if (id === "online:francisca") return "Francisca Rápida";
     if (id === "online:antonio") return "Antônio Rápido";
@@ -3763,6 +3865,8 @@ return html;
     toast("Voz ativa: " + nome + ".");
   }
   var dialogoEscVoltar = null;
+  var menuVozesContextoAtual = null;
+  var menuVozesFechamentoLigado = false;
   async function menuVozesPlayer(contexto, focoId) {
     contexto = contexto || {
       retomar: !!(Player && estadoPlayer().tocando),
@@ -3777,9 +3881,13 @@ return html;
     var pedido = ++contexto.pedido;
     var dialogo = $("#dialogo");
     var rolagem = dialogo && dialogo.open ? dialogo.scrollTop : 0;
-    if (!contexto.fechamentoLigado) {
-      contexto.fechamentoLigado = true;
-      dialogo.addEventListener("close", function () {
+    if (menuVozesContextoAtual !== contexto) {
+      menuVozesContextoAtual = contexto;
+      if (!menuVozesFechamentoLigado) {
+        menuVozesFechamentoLigado = true;
+        dialogo.addEventListener("close", function () {
+          var contexto = menuVozesContextoAtual;
+          if (!contexto) return;
         if (contexto.transicao) {
           if (dialogoEscVoltar) {
             var voltar = dialogoEscVoltar;
@@ -3794,8 +3902,9 @@ return html;
         if (window.speechSynthesis) speechSynthesis.cancel();
         if (contexto.previewPausou && contexto.retomar && Player &&
             !estadoPlayer().tocando) Player.toggle();
-        contexto.previewPausou = false;
-      });
+          contexto.previewPausou = false;
+        });
+      }
     }
     if (!contexto.carregado || !dialogo.open) {
       abrirDialogo('<div class="vozes-player-cabeca"><div><h2 id="dialogo-titulo">Voz da narração</h2>' +
@@ -3804,6 +3913,7 @@ return html;
         icone("close") + "</button></div>", "dialogo-vozes");
     }
     carregarAmostrasNovas().catch(function () { return null; });
+    carregarAmostrasPiper().catch(function () { return null; });
     var resultados = await Promise.all([
       obterVozes().catch(function () { return []; }),
       PiperVoices
@@ -4193,6 +4303,24 @@ return html;
     });
   }
 
+  function ligarRadiogroupSetas() {
+    var grupo = $("#dialogo [role='radiogroup']");
+    if (!grupo) return;
+    var botoes = $$("[role='radio']", grupo);
+    botoes.forEach(function (b, i) {
+      b.tabIndex = b.getAttribute("aria-checked") === "true" ? 0 : -1;
+      b.addEventListener("keydown", function (e) {
+        var delta = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1
+          : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+        if (!delta) return;
+        e.preventDefault();
+        var proximo = botoes[(i + delta + botoes.length) % botoes.length];
+        botoes.forEach(function (x) { x.tabIndex = -1; });
+        proximo.tabIndex = 0;
+        proximo.focus();
+      });
+    });
+  }
   function menuVelocidade() {
     var atual = Number(estadoPlayer().velocidade || 1);
     abrirDialogo("<h2>Velocidade</h2><div class=\"menu-opcoes\" role=\"radiogroup\" aria-label=\"Velocidade\">" +
@@ -4200,6 +4328,7 @@ return html;
         return '<button type="button" role="radio" aria-checked="' + (Math.abs(atual - v) < 0.01) +
           '" data-velocidade="' + v + '">' + icone("speed") + String(v).replace(".", ",") + "×</button>";
       }).join("") + "</div>");
+    ligarRadiogroupSetas();
     $$("[data-velocidade]").forEach(function (b) {
       b.addEventListener("click", async function () {
         var v = Number(b.dataset.velocidade);
@@ -4218,10 +4347,13 @@ return html;
        [30, "30 minutos"], [45, "45 minutos"], [60, "1 hora"], [-1, "Fim do capítulo"]]
         .map(function (o) {
           var marcado = o[0] === -1 ? !!st.sonoFimCapitulo
-            : o[0] === 0 ? !(st.sonoFimCapitulo || st.sonoRestanteMs) : false;
+            : o[0] === 0 ? !(st.sonoFimCapitulo || st.sonoRestanteMs)
+            : !!st.sonoRestanteMs &&
+              Math.abs(Math.ceil(st.sonoRestanteMs / 60000) - o[0]) <= 1;
           return '<button type="button" role="radio" aria-checked="' + marcado +
             '" data-sono="' + o[0] + '">' + icone("bedtime") + o[1] + "</button>";
         }).join("") + "</div>");
+    ligarRadiogroupSetas();
     $$("[data-sono]").forEach(function (b) {
       b.addEventListener("click", function () {
         var v = Number(b.dataset.sono);
@@ -4456,7 +4588,9 @@ return html;
           var st = $("#colab-status");
           if (st) st.textContent = "Importando áudio… " + feitos + "/" + total;
         });
-        toast(r.importados + " frases importadas para o cache. Selecione a voz expressiva no player e ouça offline.");
+        toast(r.importados + " frases importadas para o cache" +
+          (r.recusados ? " (" + r.recusados + " recusada(s))" : "") +
+          ". Selecione a voz expressiva no player e ouça em qualquer velocidade, offline.");
         var st2 = $("#colab-status");
         if (st2) st2.textContent = "Pacote importado: " + r.importados +
           " frases no cache deste aparelho.";
@@ -4533,6 +4667,12 @@ return html;
         if (estado.evento === "sync-outro-dono" && vista === "perfil") {
           renderPerfil($("#conteudo"));
         }
+        if ((estado.evento === "entrou" || estado.evento === "INITIAL_SESSION") &&
+            estado.user && !$("#tela-login").hidden && Conta.perfil()) {
+          entrarComPerfil(Conta.perfil());
+          renderMiniPlayer();
+          return;
+        }
         if (estado.evento === "saiu" && conta().userId) {
           settings.conta = Object.assign({}, conta(), contaLimpa());
           salvarSettings();
@@ -4543,6 +4683,12 @@ return html;
       });
     }
     document.body.classList.add("sem-mini");
+    var skip = $(".skip-link");
+    if (skip) {
+      skip.addEventListener("click", function () {
+        skip.setAttribute("href", $("#app").hidden ? "#login-titulo" : "#conteudo");
+      });
+    }
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden && !$("#app").hidden &&
           !(Player && Player.state && Player.state.tocando)) {
@@ -4585,12 +4731,9 @@ return html;
         renderMiniPlayer();
         return;
       }
-      if (c0.userId) {
-        settings.conta = Object.assign({}, c0, contaLimpa());
-        salvarSettings();
-        if (DB) DB.deleteProfilePhoto().catch(function () {});
-        c0 = conta();
-      }
+      /* Sem perfil no teto de tempo NÃO apaga a conta salva: pode
+         ser só rede lenta; o onChange entra quando a sessão vier.
+         A tela de login/sem-conta aparece já, sem prender. */
     }
     // Sessão Google (modo de teste) só vale até o exp do JWT.
     var sessaoValida = c0.logado && (c0.teste ||

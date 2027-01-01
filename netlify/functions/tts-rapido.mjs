@@ -20,7 +20,9 @@ const ORIGENS = new Set([
   'http://localhost:8888', 'http://127.0.0.1:8888',
   'http://localhost:8080', 'http://127.0.0.1:8080',
 ]);
-const JANELA_MS = 60000, TETO_JANELA = 160;
+const JANELA_MS = 60000, TETO_JANELA = 60, TETO_CHARS_JANELA = 45000;
+const TETO_CONCORRENTES_IP = 3;
+const emVoo = new Map(); // ip -> chamadas simultâneas
 const uso = new Map();
 
 function secMsGec() {
@@ -149,15 +151,13 @@ export default async (req, context) => {
   if (req.headers.get('x-audiolivros-consentimento') !== 'online-rapido') {
     return new Response('Consentimento ausente', { status: 403 });
   }
+  const tamanhoCorpo = Number(req.headers.get('content-length')) || 0;
+  if (tamanhoCorpo > 8192) return new Response('Pedido grande demais', { status: 413 });
   const ip = (context && context.ip) || req.headers.get('x-nf-client-connection-ip') || 'local';
-  const agora = Date.now();
-  const lista = (uso.get(ip) || []).filter((t) => agora - t < JANELA_MS);
-  if (lista.length >= TETO_JANELA) return new Response('Muitas chamadas; tente em instantes', { status: 429 });
-  lista.push(agora); uso.set(ip, lista);
-  if (uso.size > 500) { // poda: instância quente não cresce sem limite
-    for (const [k, v] of uso) if (!v.length || agora - v[v.length - 1] > JANELA_MS) uso.delete(k);
+  if ((emVoo.get(ip) || 0) >= TETO_CONCORRENTES_IP) {
+    return new Response('Muitas chamadas ao mesmo tempo', {
+      status: 429, headers: { 'Retry-After': '5' } });
   }
-
   let corpo;
   try { corpo = await req.json(); } catch { return new Response('Pedido inválido', { status: 400 }); }
   const texto = String((corpo && corpo.texto) || '').replace(/\s+/g, ' ').trim();
@@ -166,6 +166,20 @@ export default async (req, context) => {
   if (!voz || !texto || texto.length > 1200) {
     return new Response('Texto ou voz inválidos', { status: 400 });
   }
+  /* Teto por chamadas E por caracteres na janela: pré-gerar livro
+     inteiro não vira rajada contra o serviço de terceiros. */
+  const agora = Date.now();
+  const lista = (uso.get(ip) || []).filter((r) => agora - r.t < JANELA_MS);
+  const charsJanela = lista.reduce((x, r) => x + r.chars, 0);
+  if (lista.length >= TETO_JANELA || charsJanela + texto.length > TETO_CHARS_JANELA) {
+    return new Response('Muitas chamadas; tente em instantes', {
+      status: 429, headers: { 'Retry-After': '30' } });
+  }
+  lista.push({ t: agora, chars: texto.length }); uso.set(ip, lista);
+  if (uso.size > 500) {
+    for (const [k, v] of uso) if (!v.length || agora - v[v.length - 1].t > JANELA_MS) uso.delete(k);
+  }
+  emVoo.set(ip, (emVoo.get(ip) || 0) + 1);
   try {
     const { audio, primeiroAudioMs, totalMs } = await sintetizar(texto, voz, velocidade);
     return new Response(audio, {
@@ -179,5 +193,7 @@ export default async (req, context) => {
   } catch (e) {
     console.error('tts-rapido:', e && e.message); // sem texto do livro no log
     return new Response('Voz online indisponível agora', { status: 502 });
+  } finally {
+    emVoo.set(ip, Math.max(0, (emVoo.get(ip) || 1) - 1));
   }
 };

@@ -63,7 +63,7 @@
       receita: [{ bin: 'pm_alex', peso: 0.5 }, { bin: 'am_fenrir', peso: 0.5 }],
       velocidadePerfil: 0.94 }
   ];
-  var TOTAL_MB = Math.round((MODELO_BYTES + BIN_BYTES * BINS.length) / 1000000);
+  var TOTAL_MB = Math.round((MODELO_BYTES + BIN_BYTES * BINS_BASE.length) / 1000000);
 
   var worker = null;
   var workerSeq = 0;
@@ -71,7 +71,8 @@
   var carregado = false;
   var binsCarregados = {};
   var geracaoMotor = 0;
-  var geracaoFila = 0; // reset cancela fila antiga (prefetch/troca de voz)
+  var ensurePromise = null;
+  var ensureChave = '';
   var baixando = null; // AbortController do download compartilhado
 
   function registro() {
@@ -188,15 +189,20 @@
     var baixarMotor = Promise.all(motorUrls.map(function (u) {
       return fetch(u, { signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('motor');
-        // Consome o corpo: cancelar não grava no cache HTTP e o
-        // motor baixava de novo dentro do primeiro play.
-        return r.arrayBuffer().then(function () { return null; });
+        // Consome o corpo (o SW guarda no cache do motor p/ offline).
+        return r.arrayBuffer().then(function (buf) {
+          bytesMotor += buf.byteLength; progresso(0); return null;
+        });
       }).catch(function (e) {
         if (e && e.name === 'AbortError') throw e;
         throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
       });
     }));
-    var totalBytes = MODELO_BYTES + BIN_BYTES * BINS.length;
+    var totalBytes = MODELO_BYTES + BIN_BYTES * BINS_BASE.length + MOTOR_MB * 1000000;
+    var bytesMotor = 0;
+    function progresso(recebidoModelo) {
+      if (onProgress) onProgress(Math.min(totalBytes, recebidoModelo + bytesMotor), totalBytes);
+    }
     /* O modelo (92 MB) vai direto para o OPFS em fluxo: segurar o
        arquivo inteiro na memória derruba a aba no celular. */
     function baixarModeloParaOpfs() {
@@ -219,7 +225,7 @@
                     if (recebido > MODELO_BYTES) {
                       throw new Error('O arquivo da voz veio maior que o esperado. Download interrompido.');
                     }
-                    if (onProgress) onProgress(recebido, totalBytes);
+                    progresso(recebido);
                     return w.write(r.value).then(passo);
                   });
                 }
@@ -241,13 +247,17 @@
           '(prefira o Wi-Fi) e toque em baixar de novo.');
       });
     }
-    return Promise.all([
+    /* Só os bins base no download: estilos expressivos (0,5 MB
+       cada) descem sob demanda, só o da voz usada. */
+    return conferirQuota(totalBytes).then(function () {
+      return Promise.all([
       baixarModeloParaOpfs(),
-      Promise.all(BINS.map(function (b) {
+      Promise.all(BINS_BASE.map(function (b) {
         return baixarArquivo(HF + 'voices/' + b + '.bin', BIN_BYTES, signal, null);
       })),
       baixarMotor
-    ]).catch(function (e) { controller.abort(); throw e; })
+      ]);
+    }).catch(function (e) { controller.abort(); throw e; })
     .then(function (parts) {
       var bins = parts[1];
       if (parts[0] !== MODELO_BYTES ||
@@ -263,7 +273,7 @@
             return w.write(blob).then(function () { return w.close(); });
           });
         }
-        return Promise.all(BINS.map(function (b, i) {
+        return Promise.all(BINS_BASE.map(function (b, i) {
           return gravar('kokoro-' + b + '.bin', bins[i]);
         }));
       });
@@ -283,23 +293,36 @@
 
   function remove() {
     cancelDownload();
-    salvarRegistro({});
     carregado = false;
-    if (worker) chamarWorker({ type: 'release' }).catch(function () {});
-    return opfsDir().then(function (dir) {
+    binsCarregados = {};
+    ensurePromise = null; ensureChave = '';
+    cancelarFila({});
+    var liberar = worker
+      ? chamarWorker({ type: 'release' }, [], 5000).catch(function () {})
+      : Promise.resolve();
+    return liberar.then(function () { return opfsDir(); }).then(function (dir) {
       var nomes = ['kokoro-model.onnx'].concat(
         BINS.map(function (b) { return 'kokoro-' + b + '.bin'; }));
       return Promise.all(nomes.map(function (n) {
-        return dir.removeEntry(n).catch(function () {});
+        return dir.removeEntry(n).then(function () { return true; })
+          .catch(function () {
+            /* Não existia = apagado; existe e não apagou = falha. */
+            return dir.getFileHandle(n).then(function () { return false; })
+              .catch(function () { return true; });
+          });
       }));
-    }).then(function () { return true; }).catch(function () { return true; });
+    }).then(function (resultados) {
+      var ok = resultados.every(Boolean);
+      if (ok) salvarRegistro({});
+      return ok;
+    }).catch(function () { return false; });
   }
 
   /* ---------------- worker ---------------- */
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=8');
+    worker = new Worker('js/tts-kokoro-worker.js?v=9');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -339,7 +362,7 @@
         worker = null;
         carregado = false;
         reject(new Error('A voz demorou demais nesta frase.'));
-      }, timeoutMs || 180000);
+      }, timeoutMs || 120000);
       pendentes[id] = { resolve: resolve, reject: reject, timer: timer };
       worker.postMessage(msg, transfer || []);
     });
@@ -353,6 +376,8 @@
     geracaoMotor++;
     carregado = false;
     binsCarregados = {};
+    ensurePromise = null; ensureChave = '';
+    cancelarFila({});
     Object.keys(pendentes).forEach(function (k) {
       clearTimeout(pendentes[k].timer);
       pendentes[k].reject(new Error(motivo || 'O motor da voz foi reiniciado.'));
@@ -362,11 +387,15 @@
     worker = null;
   }
 
-  /* Download antigo não tinha os estilos expressivos: busca só os
-     arquivos pequenos que faltam (sem baixar o modelo de novo). */
-  function garantirBinsExtras() {
+  /* Estilo expressivo desce sob demanda, só o bin da receita
+     pedida (não os cinco), e fica guardado no OPFS. */
+  function garantirBinsExtras(necessarios) {
+    var extras = (necessarios || []).filter(function (b) {
+      return BINS_EXTRAS.indexOf(b) >= 0;
+    });
+    if (!extras.length) return Promise.resolve();
     return opfsDir().then(function (dir) {
-      return Promise.all(BINS_EXTRAS.map(function (b) {
+      return Promise.all(extras.map(function (b) {
         return opfsFile('kokoro-' + b + '.bin').then(function (f) {
           return f && f.size === BIN_BYTES;
         }).catch(function () { return false; }).then(function (ok) {
@@ -385,7 +414,7 @@
         });
       }));
     }).catch(function (e) {
-      throw new Error('Não consegui preparar as vozes expressivas agora (' +
+      throw new Error('Não consegui preparar a voz expressiva agora (' +
         String((e && e.message) || 'sem internet') +
         '). Conecte no Wi-Fi uma vez e toque em tocar de novo.');
     });
@@ -397,17 +426,33 @@
       return Promise.reject(new Error(
         'Baixe a Dora e as vozes do catálogo antes de usar (uma vez, no Wi-Fi).'));
     }
-    if (carregado && (!v0(id) || v0(id).receita.every(function (parte) {
-      return binsCarregados[parte.bin];
-    }))) return Promise.resolve(true);
-    // Bins expressivos só quando a voz pedida usa um deles: a Dora e
-    // a Mistura não esperam download/conferência que não usam.
     var v = id ? byId(id) : null;
-    var precisaExtra = !v || v.receita.some(function (parte) {
-      return BINS_EXTRAS.indexOf(parte.bin) >= 0;
+    var necessarios = v ? v.receita.map(function (parte) { return parte.bin; })
+      : BINS_BASE.slice();
+    if (carregado && necessarios.every(function (b) { return binsCarregados[b]; })) {
+      return Promise.resolve(true);
+    }
+    /* Dedupe: aquecer + amostra + play pedindo ao mesmo tempo
+       compartilham a MESMA preparação (antes duplicava leitura de
+       92 MB e criação de sessão). */
+    var chave = necessarios.slice().sort().join(',');
+    if (ensurePromise && ensureChave === chave) return ensurePromise;
+    var anterior = ensurePromise || Promise.resolve();
+    ensureChave = chave;
+    ensurePromise = anterior.catch(function () {}).then(function () {
+      if (carregado && necessarios.every(function (b) { return binsCarregados[b]; })) {
+        return true;
+      }
+      return garantirBinsExtras(necessarios)
+        .then(function () { return ensureVoiceInterno(v); });
+    }).then(function (r) {
+      if (ensureChave === chave) { ensurePromise = null; ensureChave = ''; }
+      return r;
+    }, function (e) {
+      if (ensureChave === chave) { ensurePromise = null; ensureChave = ''; }
+      throw e;
     });
-    var preparar = precisaExtra ? garantirBinsExtras() : Promise.resolve();
-    return preparar.then(function () { return ensureVoiceInterno(v); });
+    return ensurePromise;
   }
   function ensureVoiceInterno(v) {
     // Só os bins da receita (Mistura usa 2, não 8).
@@ -443,7 +488,7 @@
       });
       return chamarWorker(
         { type: 'init', model: parts[0], bins: bins },
-        transfer, 60000);
+        transfer, 90000);
     }).then(function () {
       carregado = true;
       necessarios.forEach(function (b) { binsCarregados[b] = true; });
@@ -478,31 +523,88 @@
     return new Blob([buffer], { type: 'audio/wav' });
   }
 
-  var filaSintese = Promise.resolve();
-  function synthesize(id, text, speed) {
-    var geracao = geracaoMotor;
-    var fila = geracaoFila;
-    var resultado = filaSintese.then(function () {
-      if (geracao !== geracaoMotor || fila !== geracaoFila) throw new Error('Síntese cancelada.');
-      return synthesizeInterno(id, text, speed);
+
+  /* Fila com prioridade e cancelamento de verdade: o pedaço atual
+     (prioridade 2) fura pré-busca (1) e aquecimento/pré-gerar (0);
+     cancelar remove da fila sem matar o worker nem a síntese em
+     voo (que termina, entra no cache e mantém o motor quente). */
+  var filaItens = [];
+  var filaExecutando = false;
+  var filaSeq = 0;
+  function enfileirarSintese(id, text, speed, opcoes, interno) {
+    return new Promise(function (resolve, reject) {
+      filaItens.push({ id: id, text: text, speed: speed,
+        prioridade: (opcoes && opcoes.prioridade) || 0,
+        origem: (opcoes && opcoes.origem) || 'play',
+        geracao: geracaoMotor, seq: ++filaSeq,
+        resolve: resolve, reject: reject, interno: interno });
+      filaItens.sort(function (a, b) {
+        return b.prioridade - a.prioridade || a.seq - b.seq;
+      });
+      processarFila();
     });
-    filaSintese = resultado.catch(function () {});
-    return resultado;
+  }
+  function processarFila() {
+    if (filaExecutando) return;
+    var item = filaItens.shift();
+    if (!item) return;
+    if (item.geracao !== geracaoMotor) {
+      item.reject(new Error('Síntese cancelada.'));
+      processarFila();
+      return;
+    }
+    filaExecutando = true;
+    item.interno(item.id, item.text, item.speed)
+      .then(item.resolve, item.reject)
+      .then(function () { filaExecutando = false; processarFila(); });
+  }
+  function cancelarFila(filtro) {
+    filtro = filtro || {};
+    filaItens = filaItens.filter(function (item) {
+      var casaOrigem = !filtro.origens ||
+        filtro.origens.indexOf(item.origem) >= 0;
+      var casaVoz = !filtro.vozDiferenteDe || item.id !== filtro.vozDiferenteDe;
+      var casaPrioridade = filtro.maxPrioridade == null ||
+        item.prioridade <= filtro.maxPrioridade;
+      if (casaOrigem && casaVoz && casaPrioridade) {
+        item.reject(new Error('Síntese cancelada.'));
+        return false;
+      }
+      return true;
+    });
+  }
+  function conferirQuota(bytesNecessarios) {
+    if (!navigator.storage || !navigator.storage.estimate) {
+      return Promise.resolve();
+    }
+    return navigator.storage.estimate().then(function (est) {
+      if (est && est.quota && est.usage != null &&
+          est.quota - est.usage < bytesNecessarios * 1.05) {
+        throw new Error('Não há espaço livre suficiente neste aparelho ' +
+          'para baixar a voz (precisa de cerca de ' +
+          Math.round(bytesNecessarios / 1000000) +
+          ' MB). Libere espaço e toque em baixar de novo.');
+      }
+    }).catch(function (e) {
+      if (e && /espaço livre/.test(e.message || '')) throw e;
+    });
+  }
+
+  function synthesize(id, text, speed, opcoes) {
+    return enfileirarSintese(id, text, speed, opcoes, synthesizeInterno);
   }
   function synthesizeInterno(id, text, speed) {
     var v = byId(id);
     if (!v) return Promise.reject(new Error('Voz desconhecida.'));
     function falar() {
+      var timeout = Math.min(120000, 30000 + String(text || '').length * 180);
       return chamarWorker(
         { type: 'speak', text: String(text || ''), receita: v.receita,
           speed: (speed || 1) * (v.velocidadePerfil || 1) },
-        [], 45000);
+        [], timeout);
     }
     return ensureVoice(id).then(falar).catch(function (e) {
-      /* Erro rápido tenta uma vez com worker novo. Demora/timeout
-         NÃO tenta de novo: repetir a síntese lenta era o silêncio
-         de minutos; o player cai para outra voz na hora. */
-      if (/cancelada|reiniciado|Baixe|preparar as vozes expressivas|demorou/i.test(
+      if (/cancelada|reiniciado|Baixe|preparar a voz expressiva|demorou/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
       return ensureVoice(id).then(falar);
@@ -526,7 +628,14 @@
     ensureVoice: ensureVoice,
     isWarm: function () { return carregado; },
     reset: reset,
-    cancelQueued: function () { geracaoFila++; },
+    cancelQueued: cancelarFila,
+    receitaId: function (id) {
+      var v = byId(id);
+      if (!v) return String(id || '');
+      return id + ':' + v.receita.map(function (parte) {
+        return parte.bin + '@' + parte.peso;
+      }).join('+') + ':' + (v.velocidadePerfil || 1);
+    },
     totalMB: TOTAL_MB,
     primeiraVezMB: TOTAL_MB + MOTOR_MB
   };

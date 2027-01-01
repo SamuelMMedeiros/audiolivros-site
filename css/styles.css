@@ -10,7 +10,7 @@
   --tertiary:#a855f7;
   --bg:#f5f4fb; --surface:#ffffff; --surface-2:#efedf8; --surface-3:#e6e3f5;
   --on-surface:#17142b; --on-surface-variant:#55506e;
-  --outline:#c9c4de; --outline-variant:#e2def0;
+  --outline:#c9c4de; --outline-variant:#e2def0; --outline-forte:#7c74ad;
   --erro:#b3261e; --on-erro:#fff; --erro-container:#f9dedc;
   --sucesso:#146c2e;
   --sombra:0 1px 2px rgba(23,20,43,.08),0 8px 28px -12px rgba(49,46,129,.28);
@@ -34,7 +34,7 @@ html[data-tema="escuro"]{
   --tertiary:#d8b4fe;
   --bg:#0d0b1e; --surface:#17142e; --surface-2:#1f1b3d; --surface-3:#292350;
   --on-surface:#ece9fb; --on-surface-variant:#b3add2;
-  --outline:#4a4470; --outline-variant:#2e2a52;
+  --outline:#4a4470; --outline-variant:#2e2a52; --outline-forte:#9a93cc;
   --erro:#f2b8b5; --on-erro:#601410; --erro-container:#8c1d18;
   --sucesso:#7bd88f;
   --sombra:0 1px 2px rgba(0,0,0,.4),0 10px 30px -12px rgba(0,0,0,.7);
@@ -120,7 +120,7 @@ html[data-tema="escuro"] .btn-perigo{color:#f9dedc}
 .linha-config .rotulo{font-weight:600}
 .linha-config .descricao{color:var(--on-surface-variant); font-size:.9rem}
 .interruptor{position:relative; width:calc(var(--alvo)*1.45); height:var(--alvo); flex:none; border-radius:999px;
-  background:var(--surface-3); border:2px solid var(--outline); transition:background-color .25s,border-color .25s; min-height:var(--alvo)}
+  background:var(--surface-3); border:2px solid var(--outline-forte); transition:background-color .25s,border-color .25s; min-height:var(--alvo)}
 .interruptor::after{content:""; position:absolute; top:50%; left:6px; width:26px; height:26px; border-radius:50%;
   background:var(--on-surface-variant); transform:translateY(-50%); transition:left .35s var(--mola),width .2s,height .2s,background-color .25s}
 .interruptor[aria-checked="true"]{background:var(--primary); border-color:var(--primary)}

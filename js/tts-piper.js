@@ -80,7 +80,8 @@
   var pendentes = {};
   var vozCarregada = '';
   var geracaoMotor = 0;
-  var geracaoFila = 0; // reset cancela fila antiga (prefetch/troca de voz)
+  var ensurePromise = null;
+  var ensureChave = '';
   var baixando = {}; // chave -> AbortController
 
   function registro() {
@@ -121,8 +122,12 @@
     var reg = registro();
     var chaves = CATALOGO.filter(function (v) { return reg[v.id] && reg[v.id].baixada; });
     return Promise.all(chaves.map(function (v) {
-      return opfsFile(v.chave, '.onnx').then(function (f) {
-        if (!f || f.size !== v.tamanhoBytes) delete reg[v.id];
+      return Promise.all([
+        opfsFile(v.chave, '.onnx'),
+        opfsFile(v.chave, '.json')
+      ]).then(function (arquivos) {
+        if (!arquivos[0] || arquivos[0].size !== v.tamanhoBytes ||
+            !arquivos[1] || !arquivos[1].size) delete reg[v.id];
       }).catch(function () { delete reg[v.id]; });
     })).then(function () {
       salvarRegistro(reg);
@@ -186,8 +191,21 @@
     });
   }
 
-  // Baixa voz + configuração com progresso e cancelamento. Só grava
-  // no OPFS depois de conferir o tamanho exato do modelo.
+  function validarConfig(texto) {
+    var config = JSON.parse(texto);
+    if (!config || !config.audio || !config.audio.sample_rate ||
+        !config.phoneme_id_map ||
+        typeof config.phoneme_id_map !== 'object') {
+      throw new Error('A configuração da voz veio inválida. Tente baixar de novo no Wi-Fi.');
+    }
+    return config;
+  }
+
+  /* Baixa voz + configuração + motor com progresso e cancelamento.
+     O modelo (63 MB) vai em FLUXO direto para o OPFS: segurar o
+     arquivo inteiro na memória (chunks + Blob) derrubava a aba no
+     celular. Registro só depois de conferir tamanho exato e JSON;
+     falha apaga o parcial, sem fingir download. */
   function download(id, onProgress) {
     var v = byId(id);
     if (!v) return Promise.reject(new Error('Voz desconhecida.'));
@@ -203,49 +221,98 @@
       'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.wasm',
       'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data'
     ];
-    // Baixa também o motor (cache imutável do jsDelivr) para a voz
-    // funcionar sem internet já no primeiro uso.
+    var totalBytes = v.tamanhoBytes + MOTOR_MB * 1000000;
+    var bytesMotor = 0, bytesModelo = 0;
+    function progresso() {
+      if (onProgress) {
+        onProgress(Math.min(totalBytes, bytesModelo + bytesMotor), totalBytes);
+      }
+    }
     var baixarMotor = Promise.all(motorUrls.map(function (u) {
       return fetch(u, { signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('motor');
-        return r.arrayBuffer();
+        return r.arrayBuffer().then(function (buf) {
+          bytesMotor += buf.byteLength; progresso(); return null;
+        });
       }).catch(function (e) {
         if (e && e.name === 'AbortError') throw e;
         throw new Error('Não consegui baixar o motor da voz agora. Confira a internet (prefira o Wi-Fi) e toque em baixar de novo.');
       });
     }));
-    return Promise.all([
-      baixarArquivo(HF + v.caminho + '.onnx', v.tamanhoBytes, signal, onProgress),
-      baixarArquivo(HF + v.caminho + '.onnx.json', 0, signal, null)
-        .then(function (b) { return b.text(); }),
-      baixarMotor
-    ]).catch(function (e) { controller.abort(); throw e; }).then(function (parts) {
-      var modelo = parts[0];
-      var configTexto = parts[1];
-      if (modelo.size !== v.tamanhoBytes) {
+    function baixarModeloParaOpfs() {
+      return opfsDir().then(function (dir) {
+        return dir.getFileHandle(v.chave + '.onnx', { create: true })
+          .then(function (h) { return h.createWritable(); })
+          .then(function (w) {
+            return fetch(HF + v.caminho + '.onnx', { signal: signal })
+              .then(function (res) {
+                if (!res.ok || !res.body) {
+                  throw new Error('O download da voz falhou (' + res.status +
+                    '). Tente de novo no Wi-Fi.');
+                }
+                var reader = res.body.getReader();
+                function passo() {
+                  return reader.read().then(function (r) {
+                    if (r.done) return bytesModelo;
+                    bytesModelo += r.value.length;
+                    if (bytesModelo > v.tamanhoBytes) {
+                      throw new Error('O arquivo da voz veio maior que o esperado. Download interrompido.');
+                    }
+                    progresso();
+                    return w.write(r.value).then(passo);
+                  });
+                }
+                return passo();
+              })
+              .then(function (recebido) {
+                return w.close().then(function () { return recebido; });
+              })
+              .catch(function (e) {
+                return w.abort().catch(function () {}).then(function () {
+                  return dir.removeEntry(v.chave + '.onnx').catch(function () {});
+                }).then(function () { throw e; });
+              });
+          });
+      });
+    }
+    return conferirQuota(totalBytes).then(function () {
+      return Promise.all([
+        baixarModeloParaOpfs(),
+        baixarArquivo(HF + v.caminho + '.onnx.json', 0, signal, null)
+          .then(function (b) { return b.text(); }),
+        baixarMotor
+      ]);
+    }).catch(function (e) { controller.abort(); throw e; })
+    .then(function (parts) {
+      if (parts[0] !== v.tamanhoBytes) {
         throw new Error('O arquivo da voz veio incompleto. Tente baixar de novo no Wi-Fi.');
       }
-      JSON.parse(configTexto); // configuração inválida não entra
+      validarConfig(parts[1]);
       if (signal.aborted) throw new Error('Download cancelado.');
       return opfsDir().then(function (dir) {
-        function gravar(nome, blob) {
-          return dir.getFileHandle(nome, { create: true }).then(function (h) {
-            return h.createWritable();
-          }).then(function (w) {
-            return w.write(blob).then(function () { return w.close(); });
+        return dir.getFileHandle(v.chave + '.json', { create: true })
+          .then(function (h) { return h.createWritable(); })
+          .then(function (w) {
+            return w.write(new Blob([parts[1]]))
+              .then(function () { return w.close(); });
           });
-        }
-        return gravar(v.chave + '.onnx', modelo)
-          .then(function () { return gravar(v.chave + '.json', new Blob([configTexto])); });
       });
     }).then(function () {
       var reg = registro();
       reg[v.id] = { baixada: true, em: Date.now() };
       salvarRegistro(reg);
       delete baixando[v.chave];
+      if (onProgress) onProgress(totalBytes, totalBytes);
       return info(v);
     }).catch(function (e) {
       delete baixando[v.chave];
+      /* Parcial não fica fingindo voz: apaga modelo/config. */
+      opfsDir().then(function (dir) {
+        return Promise.all([
+          dir.removeEntry(v.chave + '.onnx').catch(function () {}),
+          dir.removeEntry(v.chave + '.json').catch(function () {})
+        ]);
+      }).catch(function () {});
       if (e && e.name === 'AbortError') throw new Error('Download cancelado.');
       throw e;
     });
@@ -260,26 +327,40 @@
     var v = byId(id);
     if (!v) return Promise.resolve(false);
     cancelDownload(id);
-    var reg = registro();
-    delete reg[v.id];
-    salvarRegistro(reg);
+    cancelarFila({ vozDiferenteDe: '__nenhuma__' });
+    var liberar = Promise.resolve();
     if (vozCarregada === v.id) {
       vozCarregada = '';
-      if (worker) chamarWorker({ type: 'release' }).catch(function () {});
+      ensurePromise = null; ensureChave = '';
+      if (worker) {
+        liberar = chamarWorker({ type: 'release' }, [], 5000)
+          .catch(function () {});
+      }
     }
-    return opfsDir().then(function (dir) {
-      return Promise.all([
-        dir.removeEntry(v.chave + '.onnx').catch(function () {}),
-        dir.removeEntry(v.chave + '.json').catch(function () {})
-      ]);
-    }).then(function () { return true; }).catch(function () { return true; });
+    return liberar.then(function () { return opfsDir(); }).then(function (dir) {
+      return Promise.all([v.chave + '.onnx', v.chave + '.json'].map(function (n) {
+        return dir.removeEntry(n).then(function () { return true; })
+          .catch(function () {
+            return dir.getFileHandle(n).then(function () { return false; })
+              .catch(function () { return true; });
+          });
+      }));
+    }).then(function (resultados) {
+      var ok = resultados.every(Boolean);
+      if (ok) {
+        var reg = registro();
+        delete reg[v.id];
+        salvarRegistro(reg);
+      }
+      return ok;
+    }).catch(function () { return false; });
   }
 
   /* ---------------- worker ---------------- */
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=18');
+    worker = new Worker('js/tts-worker.js?v=19');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -332,6 +413,8 @@
   function reset(motivo) {
     geracaoMotor++;
     vozCarregada = '';
+    ensurePromise = null; ensureChave = '';
+    cancelarFila({});
     Object.keys(pendentes).forEach(function (k) {
       clearTimeout(pendentes[k].timer);
       pendentes[k].reject(new Error(motivo || 'O motor da voz neural foi reiniciado.'));
@@ -348,18 +431,31 @@
       return Promise.reject(new Error('Baixe a voz ' + v.nome + ' antes de usar.'));
     }
     if (vozCarregada === id) return Promise.resolve(v);
-    return Promise.all([
-      opfsFile(v.chave, '.onnx').then(function (f) { return f.arrayBuffer(); }),
-      opfsFile(v.chave, '.json').then(function (f) { return f.text(); })
-    ]).then(function (parts) {
-      var config = JSON.parse(parts[1]);
-      return chamarWorker(
-        { type: 'init', model: parts[0], config: config },
-        [parts[0]], 60000);
-    }).then(function () {
-      vozCarregada = id;
-      return v;
+    if (ensurePromise && ensureChave === id) return ensurePromise;
+    var anterior = ensurePromise || Promise.resolve();
+    ensureChave = id;
+    ensurePromise = anterior.catch(function () {}).then(function () {
+      if (vozCarregada === id) return v;
+      return Promise.all([
+        opfsFile(v.chave, '.onnx').then(function (f) { return f.arrayBuffer(); }),
+        opfsFile(v.chave, '.json').then(function (f) { return f.text(); })
+      ]).then(function (parts) {
+        var config = validarConfig(parts[1]);
+        return chamarWorker(
+          { type: 'init', model: parts[0], config: config },
+          [parts[0]], 90000);
+      }).then(function () {
+        vozCarregada = id;
+        return v;
+      });
+    }).then(function (r) {
+      if (ensureChave === id) { ensurePromise = null; ensureChave = ''; }
+      return r;
+    }, function (e) {
+      if (ensureChave === id) { ensurePromise = null; ensureChave = ''; }
+      throw e;
     });
+    return ensurePromise;
   }
 
   function pcmParaWav(pcm, sampleRate) {
@@ -389,25 +485,82 @@
     return new Blob([buffer], { type: 'audio/wav' });
   }
 
-  // Gera o áudio de uma frase. Resolve com Blob WAV pronto para tocar.
-  var filaSintese = Promise.resolve();
-  function synthesize(id, text, speed) {
-    // Serializa troca de voz + síntese: amostra e narração nunca
-    // falam com a voz errada por corrida.
-    var geracao = geracaoMotor;
-    var fila = geracaoFila;
-    var resultado = filaSintese.then(function () {
-      if (geracao !== geracaoMotor || fila !== geracaoFila) throw new Error('Síntese cancelada.');
-      return synthesizeInterno(id, text, speed);
+
+  /* Fila com prioridade e cancelamento de verdade: o pedaço atual
+     (prioridade 2) fura pré-busca (1) e aquecimento/pré-gerar (0);
+     cancelar remove da fila sem matar o worker nem a síntese em
+     voo (que termina, entra no cache e mantém o motor quente). */
+  var filaItens = [];
+  var filaExecutando = false;
+  var filaSeq = 0;
+  function enfileirarSintese(id, text, speed, opcoes, interno) {
+    return new Promise(function (resolve, reject) {
+      filaItens.push({ id: id, text: text, speed: speed,
+        prioridade: (opcoes && opcoes.prioridade) || 0,
+        origem: (opcoes && opcoes.origem) || 'play',
+        geracao: geracaoMotor, seq: ++filaSeq,
+        resolve: resolve, reject: reject, interno: interno });
+      filaItens.sort(function (a, b) {
+        return b.prioridade - a.prioridade || a.seq - b.seq;
+      });
+      processarFila();
     });
-    filaSintese = resultado.catch(function () {});
-    return resultado;
+  }
+  function processarFila() {
+    if (filaExecutando) return;
+    var item = filaItens.shift();
+    if (!item) return;
+    if (item.geracao !== geracaoMotor) {
+      item.reject(new Error('Síntese cancelada.'));
+      processarFila();
+      return;
+    }
+    filaExecutando = true;
+    item.interno(item.id, item.text, item.speed)
+      .then(item.resolve, item.reject)
+      .then(function () { filaExecutando = false; processarFila(); });
+  }
+  function cancelarFila(filtro) {
+    filtro = filtro || {};
+    filaItens = filaItens.filter(function (item) {
+      var casaOrigem = !filtro.origens ||
+        filtro.origens.indexOf(item.origem) >= 0;
+      var casaVoz = !filtro.vozDiferenteDe || item.id !== filtro.vozDiferenteDe;
+      var casaPrioridade = filtro.maxPrioridade == null ||
+        item.prioridade <= filtro.maxPrioridade;
+      if (casaOrigem && casaVoz && casaPrioridade) {
+        item.reject(new Error('Síntese cancelada.'));
+        return false;
+      }
+      return true;
+    });
+  }
+  function conferirQuota(bytesNecessarios) {
+    if (!navigator.storage || !navigator.storage.estimate) {
+      return Promise.resolve();
+    }
+    return navigator.storage.estimate().then(function (est) {
+      if (est && est.quota && est.usage != null &&
+          est.quota - est.usage < bytesNecessarios * 1.05) {
+        throw new Error('Não há espaço livre suficiente neste aparelho ' +
+          'para baixar a voz (precisa de cerca de ' +
+          Math.round(bytesNecessarios / 1000000) +
+          ' MB). Libere espaço e toque em baixar de novo.');
+      }
+    }).catch(function (e) {
+      if (e && /espaço livre/.test(e.message || '')) throw e;
+    });
+  }
+
+  function synthesize(id, text, speed, opcoes) {
+    return enfileirarSintese(id, text, speed, opcoes, synthesizeInterno);
   }
   function synthesizeInterno(id, text, speed, tentouDeNovo) {
     return ensureVoice(id).then(function () {
+      var timeout = Math.min(120000, 30000 + String(text || '').length * 180);
       return chamarWorker(
         { type: 'speak', text: String(text || ''), speed: speed || 1 },
-        [], 45000);
+        [], timeout);
     }).catch(function (e) {
       if (tentouDeNovo || /cancelada|reiniciado|Baixe|demorou/i.test(
           String((e && e.message) || ''))) throw e;
@@ -432,6 +585,7 @@
     ensureVoice: ensureVoice,
     isWarm: function (id) { return vozCarregada === id; },
     reset: reset,
-    cancelQueued: function () { geracaoFila++; }
+    cancelQueued: cancelarFila,
+    receitaId: function (id) { return String(id || '') + ':piper-medium'; }
   };
 })();

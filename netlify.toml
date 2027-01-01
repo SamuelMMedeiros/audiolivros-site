@@ -20,14 +20,20 @@
   [headers.values]
     Cache-Control = "public, max-age=0, must-revalidate"
 
-# Exceção: amostras das vozes novas (~1,9 MB em base64), carregadas
-# sob demanda com endereço versionado (?v=13) — cache longo e
-# immutable; ao trocar as amostras, suba o ?v= no js/app.js.
-# Esta regra vem DEPOIS da geral /js/* de propósito: no mesmo
-# header, a regra posterior que casa vence, e ela só casa este
-# arquivo — os outros JS continuam sem cache longo.
+# Exceção: amostras de voz em base64, carregadas sob demanda com
+# endereço versionado — vozes novas (?v=14, ~1,9 MB) e Piper
+# (?v=13, ~292 KB) — cache longo e immutable; ao trocar as
+# amostras, suba o ?v= no js/app.js. Estas regras vêm DEPOIS da
+# geral /js/* de propósito: no mesmo header, a regra posterior
+# que casa vence, e elas só casam estes arquivos — os outros JS
+# continuam sem cache longo.
 [[headers]]
   for = "/js/amostras-novas.js"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/js/amostras-vozes.js"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
@@ -72,7 +78,45 @@
     #   Google; prévia de candidato é blob baixado e validado.
     Content-Security-Policy = "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://covers.openlibrary.org https://*.googleusercontent.com; connect-src 'self' blob: https://brasilapi.com.br https://openlibrary.org https://covers.openlibrary.org https://books.google.com https://books.google.com.br https://*.ssl-images-amazon.com https://*.media-amazon.com https://archive.org https://*.archive.org https://cdn.jsdelivr.net https://accounts.google.com https://kkuvvekrkkmmidrapdsc.supabase.co https://huggingface.co https://cas-bridge.xethub.hf.co https://*.cdn.hf.co https://cdn-lfs.huggingface.co https://www.googleapis.com https://*.googleusercontent.com; frame-src https://accounts.google.com https://docs.google.com; media-src 'self' blob: data:; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
-# SPA de página única: qualquer rota cai no index (arquivos reais têm prioridade).
+# Nada de bastidor publicado: README, schema e fonte da função
+# respondem 404 mesmo existindo no repositório (force).
+[[redirects]]
+  from = "/README.md"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/supabase/*"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/netlify/*"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/*.md"
+  to = "/index.html"
+  status = 404
+  force = true
+
+# Asset que não existe é 404 de verdade (não HTML disfarçado, que
+# quebrava diagnóstico de cache/versão no celular).
+[[redirects]]
+  from = "/js/*"
+  to = "/index.html"
+  status = 404
+
+[[redirects]]
+  from = "/css/*"
+  to = "/index.html"
+  status = 404
+
+# SPA de página única: rota de navegação cai no index.
 [[redirects]]
   from = "/*"
   to = "/index.html"

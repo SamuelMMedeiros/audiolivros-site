@@ -37,11 +37,28 @@ var phonLines = null;
 var phonErrLines = null;
 var queue = Promise.resolve();
 
+/* Motor guardado no Cache Storage: depois do download da voz,
+   fonemizador/ORT abrem sem internet (o SW também guarda os
+   scripts; aqui ficam wasm/data, que o worker busca direto). */
+var MOTOR_CACHE = 'audiolivros-motor-v1';
 function fetchBuffer(url) {
-  return fetch(url).then(function (res) {
-    if (!res.ok) throw new Error('download do motor falhou (' + res.status + ')');
-    return res.arrayBuffer();
-  });
+  function daRede() {
+    return fetch(url).then(function (res) {
+      if (!res.ok) throw new Error('download do motor falhou (' + res.status + ')');
+      var copia = res.clone();
+      if (self.caches) {
+        caches.open(MOTOR_CACHE).then(function (c) { return c.put(url, copia); })
+          .catch(function () {});
+      }
+      return res.arrayBuffer();
+    });
+  }
+  if (!self.caches) return daRede();
+  return caches.open(MOTOR_CACHE).then(function (c) {
+    return c.match(url);
+  }).then(function (guardado) {
+    return guardado ? guardado.arrayBuffer() : daRede();
+  }).catch(daRede);
 }
 
 function ensureRuntime() {
@@ -52,9 +69,10 @@ function ensureRuntime() {
     if (!ort) throw new Error('motor de voz não carregou');
     /* Threads pelo tier: aparelho fraco roda 1 (sem contenção),
        os demais 2 — 4 threads disputavam CPU com a reprodução. */
-    ort.env.wasm.numThreads = self.crossOriginIsolated &&
-      (navigator.hardwareConcurrency || 1) > 4 &&
-      !(navigator.deviceMemory && navigator.deviceMemory <= 2) ? 2 : 1;
+    var nucleos = navigator.hardwareConcurrency || 1;
+    ort.env.wasm.numThreads = !self.crossOriginIsolated || nucleos <= 4 ||
+      (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 1
+      : nucleos >= 8 ? 3 : 2;
     ort.env.wasm.proxy = false;
     ort.env.wasm.wasmPaths = ORT_BASE;
   }
@@ -98,7 +116,7 @@ function phonemize(text) {
   });
 }
 function phonemizeUma(text) {
-  var preparar = (!phonModule || phonCalls >= 120)
+  var preparar = (!phonModule || phonCalls >= 40)
     ? newPhonemizer() : Promise.resolve(phonModule);
   return preparar.then(function (mod) {
     phonCalls++;

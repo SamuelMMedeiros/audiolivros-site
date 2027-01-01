@@ -22,6 +22,7 @@ js/player.js        narração (Web Speech + neural), vozes, timer de sono
 js/catalogo-vozes.js catálogo de 14 vozes + filtro puro (busca/chips/favoritas)
 js/tts-piper.js     vozes Piper (4 das 13): download sob demanda (OPFS)
 js/amostras-novas.js amostras Kokoro/expressivas (18 MP3 em base64, sob demanda)
+js/amostras-vozes.js amostras Piper (4 MP3 em base64, sob demanda)
 js/tts-worker.js    motor Piper/ONNX em Web Worker (texto não sai do aparelho)
 js/config-conta.js  configuração pública de conta/Drive (sem segredos)
 js/conta.js         conta (e-mail/senha + Google) e estatísticas na conta
@@ -194,3 +195,35 @@ VoxCPM2 Apache-2.0, sem clonar ninguém), retomável pelo zip parcial;
 importar o pacote grava cada frase no cache de áudio e a voz expressiva
 toca offline sem síntese. Grátis, na conta Google do próprio Samuel;
 texto do livro fica na conta dele durante a geração.
+
+## Correções de áudio e confiabilidade (2027-01-01, não publicado)
+
+- Dora Clara (padrão) e Marina Expressiva não são trocadas de forma
+  permanente em aparelho fraco: Piper só toca enquanto o Kokoro
+  aquece e a próxima tentativa volta à voz escolhida. A tela mostra
+  a voz que está tocando quando ela difere da escolhida.
+- Cache de áudio v2 com receita/hash da voz, teto de 384 MB/1.500
+  itens e poda; pré-geração só conta o que realmente guardou.
+  Poda e espaço leem índice de metadados de tamanho (cache
+  próprio + header por trecho), sem materializar todos os blobs;
+  legado sem índice reconcilia uma vez e entra no índice.
+- Pacote do Colab (exportado a 1×) toca em qualquer velocidade sem
+  ressintetizar; velocidade combina síntese (0,5–2×) e playbackRate.
+- Pause/skip retomam no ponto exato, inclusive seek/skip feito
+  pausado (ponto pendente consumido no play, neural e navegador);
+  Media Session com play/pause/seek e posição; watchdog em voz
+  do navegador e online. Fallback temporário enquanto o Kokoro
+  aquece tem prazo lido de verdade: aqueceu volta à escolhida,
+  estourou declara e só tenta de novo no próximo play.
+- Motor (wasm/ONNX) entra no cache após o primeiro download: voz
+  baixada funciona offline. Amostras de voz (novas e Piper) fora
+  do precache e da abertura: sob demanda versionadas, cache
+  runtime do service worker depois da primeira ouvida.
+- Timer de sono não vem mais ligado de fábrica (padrão desligado).
+- Voz online Francisca/Antônio segue opcional e desligada de
+  fábrica, com fila, limites e timeout. Risco declarado: o
+  processamento rápido depende de serviço de leitura de terceiros
+  sem contrato oficial; pode parar ou mudar sem aviso, e o texto
+  narrado sai do aparelho só com o consentimento ligado.
+- Pendente: teste no aparelho (POCO) de Kokoro/Piper reais,
+  offline, autoplay, Media Session e download/apagar vozes.
