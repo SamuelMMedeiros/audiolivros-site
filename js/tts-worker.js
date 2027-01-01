@@ -197,7 +197,13 @@ function initVoice(modelBuffer, modelConfig) {
       return criarSessao(modelBuffer);
     }).then(function (s) {
       session = s;
-      return { sampleRate: (config.audio && config.audio.sample_rate) || 22050 };
+      return synthesize('Olá.', 1)
+        .then(function () {
+          return { sampleRate: (config.audio && config.audio.sample_rate) || 22050,
+            diag: { isolado: !!self.crossOriginIsolated,
+              threads: ort && ort.env.wasm.numThreads,
+              nucleos: navigator.hardwareConcurrency || 1 } };
+        });
     });
   });
 }
@@ -255,7 +261,8 @@ self.onmessage = function (event) {
         { id: id, ok: true, pcm: buffer, sampleRate: result.sampleRate },
         [buffer]);
     } else {
-      self.postMessage({ id: id, ok: true, sampleRate: result && result.sampleRate });
+      self.postMessage({ id: id, ok: true, sampleRate: result && result.sampleRate,
+        diag: result && result.diag });
     }
   }).catch(function (error) {
     self.postMessage({

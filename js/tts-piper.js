@@ -368,7 +368,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-worker.js?v=21');
+    worker = new Worker('js/tts-worker.js?v=22');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -570,7 +570,7 @@
         { type: 'speak', text: String(text || ''), speed: speed || 1 },
         [], timeout);
     }).catch(function (e) {
-      if (tentouDeNovo || /cancelada|reiniciado|Baixe|demorou/i.test(
+      if (tentouDeNovo || /cancelada|reiniciado|Baixe|demorou|silêncio|inválido|sem som|fonemização/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
       return synthesizeInterno(id, text, speed, true);

@@ -4,15 +4,15 @@
    do motor das vozes, áudio gerado, OPFS ou IndexedDB.
    A versão anterior apagou motor+fontes ao trocar motor-v1->v2:
    voz "baixada" ficou sem motor e ícone sumiu no aparelho. */
-const CACHE = "audiolivros-shell-v25";
+const CACHE = "audiolivros-shell-v26";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg",
   "./icon-192.png", "./icon-512.png",
   "./css/styles.css?v=23", "./js/icones.js?v=1", "./js/config-conta.js?v=12",
   "./js/data.js?v=22", "./js/secoes.js?v=1", "./js/importer.js?v=14",
-  "./js/tts-piper.js?v=23", "./js/tts-kokoro.js?v=14", "./js/player.js?v=32",
+  "./js/tts-piper.js?v=24", "./js/tts-kokoro.js?v=15", "./js/player.js?v=33",
   "./js/conta.js?v=14", "./js/drive.js?v=14", "./js/catalogo-vozes.js?v=18",
   "./js/pwa.js?v=4", "./js/app.js?v=35",
-  "./js/tts-worker.js?v=21", "./js/tts-kokoro-worker.js?v=11"];
+  "./js/tts-worker.js?v=22", "./js/tts-kokoro-worker.js?v=12"];
 const SHELL_URLS = new Set(SHELL.map((p) => new URL(p, self.location.href).href));
 
 self.addEventListener("install", (e) => {

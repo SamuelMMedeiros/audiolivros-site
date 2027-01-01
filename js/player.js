@@ -506,7 +506,9 @@
         ms: Math.round(novo * 10) / 10, em: Date.now()
       }));
     } catch (e) {}
-    tierCache = null; // próxima leitura já usa a medida nova
+    /* Tier congelado na sessão: mudar split no meio invalida
+       prefetch/aquecimento já gerados (chave é o texto do pedaço).
+       Medida nova vale na próxima abertura. */
   }
   function tierAparelho() {
     if (tierCache) return tierCache;
@@ -517,13 +519,14 @@
     else if (cores <= 4 || (mem && mem <= 2)) nivel = 'fraco';
     var rtf = rtfGuardado('kokoro');
     var params = {
-      forte: { primeiro: 64, resto: 220, prefetch: 2 },
-      medio: { primeiro: 56, resto: 260, prefetch: 3 },
-      fraco: { primeiro: 48, resto: 340, prefetch: 4 }
+      forte: { primeiro: 64, resto: 180, prefetch: 3 },
+      medio: { primeiro: 56, resto: 160, prefetch: 4 },
+      fraco: { primeiro: 48, resto: 140, prefetch: 5 }
     }[nivel];
-    /* Motor medido lento: pedaço maior amortiza fonemização e a
+    /* Motor medido lento: pedaço MENOR (120-140) corta a espera
+       quando o cache fura (conselho 01/01: chunk 120-160) e a
        pré-busca mais funda absorve a variação, sem trocar a voz. */
-    if (rtf > 45) { params.resto += 80; params.prefetch += 1; }
+    if (rtf > 45) { params.resto = Math.min(params.resto, 130); params.prefetch += 2; }
     tierCache = { nivel: nivel, cores: cores, memoriaGB: mem, rtfKokoro: rtf,
       primeiro: params.primeiro, resto: params.resto, prefetch: params.prefetch };
     return tierCache;
@@ -1498,16 +1501,29 @@
                     return sintetizarNeural(vozId, text, assada, opcoes)
                       .then(function (blob) {
                         if (motor !== 'online') {
-                          registrarRtf(motor, Date.now() - inicio,
+                          var msSintese = blob.__diag
+                            ? (blob.__diag.msFonemizar || 0) +
+                              (blob.__diag.msInferir || 0)
+                            : Date.now() - inicio;
+                          registrarRtf(motor, msSintese,
                             text.length, quenteAntes);
                           warmNeuralMotors[motor] = true;
                         }
                         blob.__rateBase = assada;
-                        return audioCacheGravar(chaveAtual, blob)
-                          .then(function (ok) {
+                        var gravar = audioCacheGravar(chaveAtual, blob);
+                        if (opcoes.origem === 'pregerar' ||
+                            opcoes.origem === 'aquecer') {
+                          return gravar.then(function (ok) {
                             blob.__cacheOk = ok;
                             return blob;
                           });
+                        }
+                        /* Play/prefetch: som não espera a gravação. */
+                        blob.__cachePromise = gravar;
+                        gravar.then(function (ok) { blob.__cacheOk = ok; })
+                          .catch(function () {});
+                        blob.__cacheOk = false;
+                        return blob;
                       });
                   });
               });
@@ -1659,7 +1675,8 @@
       resto = resto.slice(corte + 1).trim();
     }
     if (resto) {
-      if (pedacos.length && resto.length < 35) {
+      if (pedacos.length > 1 && resto.length < 35 &&
+          pedacos[pedacos.length - 1].length + resto.length + 1 <= tier.resto) {
         pedacos[pedacos.length - 1] += ' ' + resto;
       } else pedacos.push(resto);
     }
@@ -1704,23 +1721,38 @@
 
     function prefetchProximo(indice) {
       var normalize = A.Text ? A.Text.normalizeForSpeech : function (t) { return t; };
-      var alcance = isOnlineRapida(vozDaFrase) ? 2 : tierAparelho().prefetch;
-      for (var d = 1; d <= alcance; d++) {
-        if (indice + d < pedacos.length) {
-          neuralBlob(cap, fra, indice + d, pedacos[indice + d], vozDaFrase,
-            { prioridade: 1, origem: 'prefetch' }).catch(function () {});
-        }
+      /* Janela contínua por chars (~1.500, ~100s de áudio) atravessando
+         frases e capítulo: prefetch de 2-4 pedaços drenava e a frase
+         11 esperava síntese serial (print 01/01). Online mantém teto
+         curto e só com consentimento (sintetizarNeural rejeita sem). */
+      var limiteChars = isOnlineRapida(vozDaFrase) ? 500 : 1500;
+      var chars = 0;
+      function enfileirar(c, f, i, textoPedaco) {
+        if (chars >= limiteChars) return;
+        chars += textoPedaco.length;
+        neuralBlob(c, f, i, textoPedaco, vozDaFrase,
+          { prioridade: 1, origem: 'prefetch' }).catch(function () {});
       }
-      if (indice + alcance >= pedacos.length && fra + 1 < ch.frases.length) {
-        var proxTexto = prepared.get(cap + ':' + (fra + 1)) ||
-          normalize(ch.frases[fra + 1]);
-        if (proxTexto && /[A-Za-zÀ-ÿ0-9]/.test(proxTexto)) {
-          var proxPedacos = splitNeuralText(proxTexto, vozDaFrase);
-          for (var q = 0; q < Math.min(alcance, proxPedacos.length); q++) {
-            neuralBlob(cap, fra + 1, q, proxPedacos[q], vozDaFrase,
-              { prioridade: 1, origem: 'prefetch' }).catch(function () {});
-          }
+      for (var d = indice + 1; d < pedacos.length; d++) {
+        enfileirar(cap, fra, d, pedacos[d]);
+      }
+      var c = cap, f = fra + 1;
+      while (chars < limiteChars && c < chapters.length) {
+        if (c !== cap && decisaoCapitulo(c, false) === 'pular') {
+          c++; f = 0; continue;
         }
+        var frasesCap = (chapters[c] && chapters[c].frases) || [];
+        while (chars < limiteChars && f < frasesCap.length) {
+          var texto = prepared.get(c + ':' + f) || normalize(frasesCap[f]);
+          if (texto && /[A-Za-zÀ-ÿ0-9]/.test(texto)) {
+            var ps = splitNeuralText(texto, vozDaFrase);
+            for (var q = 0; q < ps.length && chars < limiteChars; q++) {
+              enfileirar(c, f, q, ps[q]);
+            }
+          }
+          f++;
+        }
+        c++; f = 0;
       }
     }
 
@@ -1808,6 +1840,7 @@
                com offset guardado. O próximo toque retoma daqui;
                nada de cair para o navegador para sempre. */
             autoplayBlocked = true;
+            cancelQueuedMotors({ origens: ['prefetch', 'aquecer'] });
             pausaRetomavel = { cap: cap, fra: fra, indice: indice,
               pedacos: pedacos, texto: text, vozId: vozDaFrase,
               blob: blob, url: neuralUrl, offsetSegundos: audio.currentTime || 0,
@@ -1854,13 +1887,23 @@
          antes dela terminar de aquecer e caía p/ o navegador
          (print 01/01). Frio espera o init + a frase, declarado. */
       if (!quente && motorDaFrase === 'kokoro') {
+        var diagTxt = '';
+        try {
+          var diag = JSON.parse(localStorage.getItem(
+            'audiolivros_diag_voz') || 'null');
+          if (diag && diag.threads) {
+            diagTxt = ' (' + diag.threads + ' threads' +
+              (diag.isolado ? '' : ', sem isolamento') + ')';
+          }
+        } catch (e) {}
         state.erro = nomeVozCatalogo(vozDaFrase) +
-          ' está aquecendo neste aparelho; a primeira frase pode demorar um pouco.';
+          ' está aquecendo neste aparelho; a primeira frase pode demorar um pouco.' +
+          diagTxt;
         emit();
       }
       var limiteWatchdog = motorDaFrase === 'online' ? 15000
         : quente
-          ? Math.min(30000, Math.max(12000,
+          ? Math.min(40000, Math.max(20000,
               pedacos[indice].length * rtf * 2 + 4000))
           : motorDaFrase === 'kokoro' ? 130000
           : Math.min(40000, Math.max(25000,
@@ -1908,8 +1951,12 @@
             ' não respondeu neste aparelho agora.', vozDaFrase, true);
         }
       }, limiteWatchdog);
-      neuralBlob(cap, fra, indice, pedacos[indice], vozDaFrase,
-        { prioridade: 2, origem: 'play' })
+      var blobAtual = neuralBlob(cap, fra, indice, pedacos[indice],
+        vozDaFrase, { prioridade: 2, origem: 'play' });
+      /* Futuro enfileira durante a espera, DEPOIS do atual entrar
+         na fila serial: prefetch antes bloqueava o som atual. */
+      prefetchProximo(indice);
+      blobAtual
         .then(function (blob) {
           if (motorDaFrase !== 'online') {
             warmNeuralMotors[motorDaFrase] = true;
@@ -2316,8 +2363,8 @@
       var fra = Math.max(0, livro.fraseAtual || 0);
       var tarefas = [];
       var chars = 0;
-      var limiteTarefas = isOnlineRapida(vozId) ? 6 : 10;
-      var limiteChars = isOnlineRapida(vozId) ? 4000 : 1800;
+      var limiteTarefas = isOnlineRapida(vozId) ? 6 : 24;
+      var limiteChars = isOnlineRapida(vozId) ? 4000 : 3600;
       while (cap < lista.length && tarefas.length < limiteTarefas &&
              chars < limiteChars) {
         var frases = lista[cap].frases || [];
@@ -2346,7 +2393,7 @@
         var t = tarefas[indice++];
         return neuralBlob(t.cap, t.fra, t.pedaco, t.texto, vozId,
           { prioridade: 0, origem: 'aquecer' })
-          .then(passo, function () { return true; });
+          .then(passo, passo);
       }
       return passo();
     }

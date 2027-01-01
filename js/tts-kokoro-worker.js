@@ -196,7 +196,16 @@ function initKokoro(modelBuffer, bins, forceWasm) {
       return criarSessao(modelBuffer);
     }).then(function (s) {
       session = s;
-      return { sampleRate: 24000 };
+      /* Aquecimento completo: fonemizador + inferência curta real
+         antes de declarar quente. Sem isso a 1ª frase pagava
+         eSpeak/JIT/alocação na frente do usuário (17s no POCO). */
+      var primeiroBin = Object.keys(estilos)[0];
+      var aquecer = primeiroBin
+        ? sintetizarPedaco('Olá.', [{ bin: primeiroBin, peso: 1 }], 1)
+        : Promise.resolve(null);
+      return aquecer.then(function () {
+        return { sampleRate: 24000, diag: diagMotor() };
+      });
     });
   });
 }
@@ -239,8 +248,17 @@ function pedacos(texto) {
   return partes.filter(Boolean);
 }
 
+var ultimoDiag = null;
+function diagMotor() {
+  return { isolado: !!self.crossOriginIsolated,
+    threads: ort && ort.env.wasm.numThreads,
+    nucleos: navigator.hardwareConcurrency || 1,
+    memoriaGB: navigator.deviceMemory || null };
+}
 function sintetizarPedaco(texto, receita, speed) {
+  var t0 = Date.now();
   return phonemize(texto).then(function (fonemas) {
+    var msFon = Date.now() - t0;
     var ids = [0];
     fonemas.forEach(function (f) {
       // Símbolo fora do vocabulário é descartado (normalizador do
@@ -256,7 +274,13 @@ function sintetizarPedaco(texto, receita, speed) {
       speed: new ort.Tensor('float32',
         [Math.min(2, Math.max(0.5, speed || 1))], [1])
     };
-    return session.run(feeds).catch(function (e) {
+    var t1 = Date.now();
+    return session.run(feeds).then(function (out) {
+      ultimoDiag = Object.assign(diagMotor(),
+        { msFonemizar: msFon, msInferir: Date.now() - t1,
+          tokens: ids.length });
+      return out;
+    }).catch(function (e) {
       throw new Error('inferência da voz falhou: ' +
         String((e && e.message) || e).slice(0, 140));
     });
@@ -284,7 +308,7 @@ function synthesize(text, receita, speed) {
     var pos = 0;
     lista.forEach(function (p) { junto.set(p, pos); pos += p.length; });
     if (!junto.length) throw new Error('a voz não gerou som nesta frase');
-    return { pcm: junto, sampleRate: 24000 };
+    return { pcm: junto, sampleRate: 24000, diag: ultimoDiag };
   });
 }
 
@@ -313,10 +337,11 @@ self.onmessage = function (event) {
       var buffer = result.pcm.buffer.slice(
         result.pcm.byteOffset, result.pcm.byteOffset + result.pcm.byteLength);
       self.postMessage(
-        { id: id, ok: true, pcm: buffer, sampleRate: result.sampleRate },
-        [buffer]);
+        { id: id, ok: true, pcm: buffer, sampleRate: result.sampleRate,
+          diag: result.diag }, [buffer]);
     } else {
-      self.postMessage({ id: id, ok: true, sampleRate: result && result.sampleRate });
+      self.postMessage({ id: id, ok: true,
+        sampleRate: result && result.sampleRate, diag: result && result.diag });
     }
   }).catch(function (error) {
     self.postMessage({

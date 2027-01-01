@@ -329,7 +329,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    worker = new Worker('js/tts-kokoro-worker.js?v=11');
+    worker = new Worker('js/tts-kokoro-worker.js?v=12');
     worker.onmessage = function (event) {
       var msg = event.data || {};
       var p = pendentes[msg.id];
@@ -652,14 +652,30 @@
         [], timeout);
     }
     return ensureVoice(id).then(falar).catch(function (e) {
-      if (/cancelada|reiniciado|Baixe|preparar a voz|demorou/i.test(
+      if (/cancelada|reiniciado|Baixe|preparar a voz|demorou|silêncio|inválido|sem som|fonemização/i.test(
           String((e && e.message) || ''))) throw e;
       reset('O motor da voz foi reiniciado para tentar de novo.');
       return ensureVoice(id).then(falar);
     }).then(function (msg) {
       var pcm = new Float32Array(msg.pcm);
       if (!pcm.length) throw new Error('A voz não gerou som nesta frase.');
-      return pcmParaWav(pcm, msg.sampleRate || 24000);
+      var soma = 0, pico = 0;
+      for (var i = 0; i < pcm.length; i++) {
+        if (!isFinite(pcm[i])) throw new Error('A voz gerou áudio inválido nesta frase.');
+        soma += pcm[i] * pcm[i];
+        if (Math.abs(pcm[i]) > pico) pico = Math.abs(pcm[i]);
+      }
+      var rms = Math.sqrt(soma / pcm.length);
+      if (!(rms > 0.0015) && !(pico > 0.01)) throw new Error('A voz gerou silêncio nesta frase.');
+      try {
+        localStorage.setItem('audiolivros_diag_voz', JSON.stringify(
+          Object.assign({ voz: id, rms: Math.round(rms * 10000) / 10000,
+            pico: Math.round(pico * 1000) / 1000, em: Date.now() },
+            msg.diag || {})));
+      } catch (e) {}
+      var blob = pcmParaWav(pcm, msg.sampleRate || 24000);
+      blob.__diag = msg.diag || null;
+      return blob;
     });
   }
 
