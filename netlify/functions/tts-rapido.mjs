@@ -158,11 +158,21 @@ export default async (req, context) => {
     return new Response('Muitas chamadas ao mesmo tempo', {
       status: 429, headers: { 'Retry-After': '5' } });
   }
+  /* Corpo lido com teto real (content-length pode faltar/mentir)
+     e schema fechado: só texto/voz/velocidade com tipos certos. */
+  let bruto;
+  try { bruto = await req.text(); } catch { return new Response('Pedido inválido', { status: 400 }); }
+  if (bruto.length > 8192) return new Response('Pedido grande demais', { status: 413 });
   let corpo;
-  try { corpo = await req.json(); } catch { return new Response('Pedido inválido', { status: 400 }); }
-  const texto = String((corpo && corpo.texto) || '').replace(/\s+/g, ' ').trim();
-  const voz = VOZES[corpo && corpo.voz];
-  const velocidade = Math.min(2, Math.max(0.5, Number(corpo && corpo.velocidade) || 1));
+  try { corpo = JSON.parse(bruto); } catch { return new Response('Pedido inválido', { status: 400 }); }
+  if (!corpo || typeof corpo !== 'object' || Array.isArray(corpo) ||
+      typeof corpo.texto !== 'string' || typeof corpo.voz !== 'string' ||
+      (corpo.velocidade != null && typeof corpo.velocidade !== 'number')) {
+    return new Response('Pedido inválido', { status: 400 });
+  }
+  const texto = corpo.texto.replace(/\s+/g, ' ').trim();
+  const voz = VOZES[corpo.voz];
+  const velocidade = Math.min(2, Math.max(0.5, corpo.velocidade || 1));
   if (!voz || !texto || texto.length > 1200) {
     return new Response('Texto ou voz inválidos', { status: 400 });
   }

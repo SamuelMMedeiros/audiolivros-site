@@ -438,6 +438,7 @@
   var neuralAudio = null;    // <audio> reutilizável (desbloqueado no toque)
   var neuralUrl = '';
   var neuralCache = new Map(); // voz:livro:cap:frase:pedaço:vel -> Promise<Blob>
+  var neuralProntos = new Set(); // chaves já resolvidas (gapless sem piscar)
   var failedNeuralVoices = {}; // vozes que falharam/demoraram nesta sessão
   var failedNeuralMotors = {};
   var warmNeuralMotors = {};
@@ -1703,11 +1704,15 @@
         });
       });
     });
-    promise.catch(function () { neuralCache.delete(key); });
+    promise.then(function () { neuralProntos.add(key); },
+      function () { neuralCache.delete(key); neuralProntos.delete(key); });
     neuralCache.set(key, promise);
     if (neuralCache.size > 64) {
       var primeira = neuralCache.keys().next().value;
-      if (primeira !== key) neuralCache.delete(primeira);
+      if (primeira !== key) {
+        neuralCache.delete(primeira);
+        neuralProntos.delete(primeira);
+      }
     }
     return promise;
   }
@@ -1939,6 +1944,7 @@
         try { URL.revokeObjectURL(neuralUrl); } catch (e) {}
       }
       neuralUrl = urlPronta || URL.createObjectURL(blob);
+      try { audio.preload = 'auto'; } catch (e) {}
       if (audio.src !== neuralUrl) audio.src = neuralUrl;
       audio.volume = sleepVolume();
       try { audio.preservesPitch = true; } catch (e) {}
@@ -2037,9 +2043,16 @@
 
     function tocarPedaco(indice) {
       if (gen !== generation || !state.tocando) return;
-      state.gerando = true;
-      if (!state.gerandoDesde) state.gerandoDesde = Date.now();
-      emit();
+      /* Próximo já prefetched/pronto: troca direta no mesmo
+         elemento, sem piscar "gerando" entre pedaços (buffer
+         contínuo de ~1.500 chars já cobre 15-30s+). */
+      var chavePronta = vozDaFrase + '|' +
+        velocidadeAssada().toFixed(2) + '|' + pedacos[indice];
+      if (!neuralProntos.has(chavePronta)) {
+        state.gerando = true;
+        if (!state.gerandoDesde) state.gerandoDesde = Date.now();
+        emit();
+      }
       clearNeuralWatchdog();
       var motorDaFrase = motorKey(vozDaFrase);
       var quente = !!warmNeuralMotors[motorDaFrase] ||
@@ -2109,7 +2122,9 @@
           /* A promise travada fica no neuralCache: sem limpar, o
              retry recebia a MESMA promise morta e travava de novo. */
           Array.from(neuralCache.keys()).forEach(function (k) {
-            if (k.indexOf(vozDaFrase + '|') === 0) neuralCache.delete(k);
+            if (k.indexOf(vozDaFrase + '|') === 0) {
+              neuralCache.delete(k); neuralProntos.delete(k);
+            }
           });
           resetNeuralMotor(vozDaFrase,
             'O motor da voz foi reiniciado para destravar a troca.');
@@ -3965,6 +3980,7 @@
     },
     limparAudioCache: function () {
       neuralCache.clear();
+      neuralProntos.clear();
       if (!preJob || preJob.status === 'pronto' ||
           preJob.status === 'cancelado' || preJob.status === 'erro') {
         descartarPre();
