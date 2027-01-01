@@ -3913,11 +3913,10 @@ return html;
       ? '<p class="prep-nota">' + icone("storage") +
         " Espaço novo estimado: <b>" +
         fmtMB(snap.bytesNovosEstimados || snap.bytesEstimados) +
-        "</b> em WAV" +
-        (snap.bytesEstimadosOpus && !snap.online
-          ? " (em Opus seria ≈ " + fmtMB(snap.bytesEstimadosOpus) +
-            "; ainda não uso Opus em lote porque codificar e tocar " +
-            "não é confiável em todo aparelho)"
+        "</b> em " + esc(snap.formato || "áudio") +
+        (snap.emPartes
+          ? " · preparando em partes retomáveis: ouça o parcial " +
+            "pronto e continue quando liberar espaço"
           : "") +
         (snap.espacoBytes
           ? " · cache usa " + fmtMB(snap.espacoBytes) + " de " +
@@ -4124,7 +4123,7 @@ return html;
         (est.jaGuardadosPedacos
           ? " · " + est.jaGuardadosPedacos + " já guardados (pulam)"
           : "") +
-        (est.cabe ? "" : " · NÃO CABE no cache agora");
+        (est.cabe ? "" : " · prepara em partes retomáveis");
     }
     return '<button type="button" class="prep-opcao' +
       (prepEscopo === escopo ? " escolhida" : "") +
@@ -4160,12 +4159,12 @@ return html;
             esc(est.avisoTermico) + "</p>" : "") +
         '<p class="prep-nota">' + icone("storage") + " Cache: " +
         fmtMB(est.espacoBytes) + " usados de " + fmtMB(est.tetoBytes) +
-        (est.bytesEstimadosOpus && !est.online
-          ? " · este escopo em WAV ≈ " + fmtMB(est.bytesEstimados) +
-            ", em Opus seria ≈ " + fmtMB(est.bytesEstimadosOpus) +
-            " (ainda não uso Opus em lote: codificar/tocar não é " +
-            "confiável em todo aparelho)"
-          : "") + ".</p>"
+        " · este escopo em " + esc(est.formato || "áudio") + " ≈ " +
+        fmtMB(est.bytesEstimados) +
+        (est.cabe ? "" : " · maior que o espaço livre agora: " +
+          "prepara em partes retomáveis, sem bloquear") +
+        (est.quotaBytes ? " · quota do aparelho ≈ " +
+          fmtMB(est.quotaBytes) : "") + ".</p>"
       : '<p class="prep-nota">Calculando com a voz escolhida…</p>';
     dinamico.innerHTML =
       '<p class="prep-status">Gero o áudio agora e guardo neste ' +
@@ -4204,7 +4203,7 @@ return html;
     }
     var acoes = $("#prep-acoes");
     if (!acoes) return;
-    var podeComecar = !!est && est.pronta && est.cabe &&
+    var podeComecar = !!est && est.pronta &&
       est.faltamPedacos > 0;
     var jaPronto = !!est && est.totalPedacos > 0 && !est.faltamPedacos;
     acoes.innerHTML =

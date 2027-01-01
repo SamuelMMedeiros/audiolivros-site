@@ -549,8 +549,42 @@
   var RECEITA_VERSAO = 'r2';
   var AUDIO_CACHE = 'audiolivros-audio-v2';
   var AUDIO_CACHE_LEGADO = 'audiolivros-audio-v1';
-  var CACHE_MAX_BYTES = 384 * 1024 * 1024;
-  var CACHE_MAX_ITENS = 1500;
+  var CACHE_MAX_BYTES = 384 * 1024 * 1024; // piso; sobe pela quota real
+  var CACHE_MAX_ITENS = 60000; // livro inteiro são dezenas de milhares
+  var tetoCacheAtualizadoEm = 0;
+  var quotaCacheInfo = { quotaBytes: 0, usoBytes: 0, persistente: false };
+  /* Teto pela quota REAL do aparelho (storage.estimate + persist),
+     não um número fixo: no POCO o teto artificial de 384MB
+     desabilitava preparar o livro. Reserva espaço p/ o resto do
+     app/modelos; sem estimate, fica o piso. */
+  function atualizarTetoCache(audioBytes) {
+    var agora = Date.now();
+    if (agora - tetoCacheAtualizadoEm < 60000 && quotaCacheInfo.quotaBytes) {
+      return Promise.resolve(CACHE_MAX_BYTES);
+    }
+    tetoCacheAtualizadoEm = agora;
+    if (!navigator.storage || !navigator.storage.estimate) {
+      return Promise.resolve(CACHE_MAX_BYTES);
+    }
+    var pedirPersist = navigator.storage.persist
+      ? navigator.storage.persist().catch(function () { return false; })
+      : Promise.resolve(false);
+    return pedirPersist.then(function (persistente) {
+      return navigator.storage.estimate().then(function (est) {
+        var quota = Number(est && est.quota) || 0;
+        var uso = Number(est && est.usage) || 0;
+        quotaCacheInfo = { quotaBytes: quota, usoBytes: uso,
+          persistente: !!persistente };
+        if (quota > 0) {
+          var foraDoAudio = Math.max(0, uso - (audioBytes || 0));
+          var disponivel = quota - foraDoAudio - 256 * 1024 * 1024;
+          CACHE_MAX_BYTES = Math.max(384 * 1024 * 1024,
+            Math.min(4 * 1024 * 1024 * 1024, disponivel));
+        }
+        return CACHE_MAX_BYTES;
+      });
+    }).catch(function () { return CACHE_MAX_BYTES; });
+  }
   var ultimaPodaCache = 0;
   function hashTexto(s) { // só p/ chave legada v1 e dedupe em memória
     var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
@@ -1597,6 +1631,193 @@
       try { motor.reset(motivo); } catch (e) {}
     }
   }
+  /* Áudio guardado comprimido (Opus/Ogg via WebCodecs): WAV de um
+     livro inteiro passa de 5 GB e o botão de preparar livro ficava
+     desabilitado; Opus a 32 kbps é ~12x menor e o Chrome Android
+     codifica/decodifica/toca nativamente. Sem WebCodecs Opus, o
+     WAV segue e a preparação anda em partes retomáveis. */
+  var opusSuporte = null; // null=não sondado, true/false
+  var opusSonda = null;
+  function sondarOpus() {
+    if (opusSuporte != null) return Promise.resolve(opusSuporte);
+    if (opusSonda) return opusSonda;
+    if (typeof AudioEncoder === 'undefined' ||
+        typeof AudioData === 'undefined' ||
+        !AudioEncoder.isConfigSupported) {
+      opusSuporte = false;
+      return Promise.resolve(false);
+    }
+    opusSonda = AudioEncoder.isConfigSupported({
+      codec: 'opus', sampleRate: 24000, numberOfChannels: 1,
+      bitrate: 32000
+    }).then(function (r) {
+      opusSuporte = !!(r && r.supported);
+      return opusSuporte;
+    }).catch(function () { opusSuporte = false; return false; });
+    return opusSonda;
+  }
+  var oggCrcTabela = null;
+  function oggCrc(bytes) {
+    if (!oggCrcTabela) {
+      oggCrcTabela = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        var r = i << 24;
+        for (var j = 0; j < 8; j++) {
+          r = (r & 0x80000000) ? ((r << 1) ^ 0x04c11db7) : (r << 1);
+        }
+        oggCrcTabela[i] = r >>> 0;
+      }
+    }
+    var crc = 0;
+    for (var k = 0; k < bytes.length; k++) {
+      crc = ((crc << 8) ^ oggCrcTabela[((crc >>> 24) ^ bytes[k]) & 0xff]) >>> 0;
+    }
+    return crc >>> 0;
+  }
+  function oggPagina(serial, seq, granule, tipo, pacotes) {
+    var segmentos = [];
+    var corpo = 0;
+    pacotes.forEach(function (p) {
+      var n = p.length;
+      while (n >= 255) { segmentos.push(255); n -= 255; }
+      segmentos.push(n);
+      corpo += p.length;
+    });
+    var pagina = new Uint8Array(27 + segmentos.length + corpo);
+    var v = new DataView(pagina.buffer);
+    pagina.set([0x4f, 0x67, 0x67, 0x53, 0, tipo], 0); // OggS, v0, tipo
+    v.setUint32(6, granule >>> 0, true);
+    v.setUint32(10, Math.floor(granule / 4294967296), true);
+    v.setUint32(14, serial >>> 0, true);
+    v.setUint32(18, seq >>> 0, true);
+    pagina[26] = segmentos.length;
+    pagina.set(segmentos, 27);
+    var pos = 27 + segmentos.length;
+    pacotes.forEach(function (p) { pagina.set(p, pos); pos += p.length; });
+    v.setUint32(22, oggCrc(pagina), true);
+    return pagina;
+  }
+  function muxOggOpus(pacotes, sampleRateOrigem) {
+    var serial = 0x41554449; // 'AUDI'
+    var paginas = [];
+    var head = new Uint8Array(19);
+    var hv = new DataView(head.buffer);
+    head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 0);
+    head[8] = 1; head[9] = 1; // versão, canais
+    hv.setUint16(10, 312, true); // pre-skip
+    hv.setUint32(12, sampleRateOrigem || 24000, true);
+    hv.setInt16(16, 0, true); head[18] = 0;
+    paginas.push(oggPagina(serial, 0, 0, 2, [head]));
+    var vendor = new TextEncoder().encode('Audiolivros');
+    var tags = new Uint8Array(8 + 4 + vendor.length + 4);
+    var tv = new DataView(tags.buffer);
+    tags.set([0x4f, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73], 0);
+    tv.setUint32(8, vendor.length, true);
+    tags.set(vendor, 12);
+    tv.setUint32(12 + vendor.length, 0, true);
+    paginas.push(oggPagina(serial, 1, 0, 0, [tags]));
+    var seq = 2, granule = 312, lote = [], loteBytes = 0, loteSegs = 0;
+    function fecharLote(ultima) {
+      if (!lote.length) return;
+      paginas.push(oggPagina(serial, seq++, granule, ultima ? 4 : 0, lote));
+      lote = []; loteBytes = 0; loteSegs = 0;
+    }
+    pacotes.forEach(function (p, i) {
+      var segs = Math.floor(p.dados.length / 255) + 1;
+      if (lote.length && (loteSegs + segs > 255 || loteBytes > 60000)) {
+        fecharLote(false);
+      }
+      lote.push(p.dados);
+      loteBytes += p.dados.length;
+      loteSegs += segs;
+      granule += Math.round((p.duracaoUs || 20000) * 48 / 1000);
+      if (i === pacotes.length - 1) fecharLote(true);
+    });
+    var total = paginas.reduce(function (x, p) { return x + p.length; }, 0);
+    var saida = new Uint8Array(total), pos = 0;
+    paginas.forEach(function (p) { saida.set(p, pos); pos += p.length; });
+    return new Blob([saida], { type: 'audio/ogg; codecs=opus' });
+  }
+  var ctxDecodeAudio = null;
+  function decodificarParaMono24k(blob) {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || typeof OfflineAudioContext === 'undefined') {
+      return Promise.reject(new Error('sem decodificador'));
+    }
+    if (!ctxDecodeAudio) ctxDecodeAudio = new AC();
+    return blob.arrayBuffer().then(function (buf) {
+      return ctxDecodeAudio.decodeAudioData(buf);
+    }).then(function (audio) {
+      var frames = Math.max(1, Math.ceil(audio.duration * 24000));
+      var off = new OfflineAudioContext(1, frames, 24000);
+      var fonte = off.createBufferSource();
+      fonte.buffer = audio;
+      fonte.connect(off.destination);
+      fonte.start();
+      return off.startRendering();
+    }).then(function (render) {
+      return { amostras: render.getChannelData(0).slice(),
+        sampleRate: 24000, duracao: render.duration };
+    });
+  }
+  function codificarOpus(blob) {
+    return sondarOpus().then(function (ok) {
+      if (!ok) return null;
+      return decodificarParaMono24k(blob).then(function (pcm) {
+        return new Promise(function (resolve, reject) {
+          var pacotes = [], erro = null;
+          var encoder = new AudioEncoder({
+            output: function (chunk) {
+              var dados = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(dados);
+              pacotes.push({ dados: dados,
+                duracaoUs: chunk.duration || 20000 });
+            },
+            error: function (e) { erro = e; }
+          });
+          try {
+            encoder.configure({ codec: 'opus', sampleRate: 24000,
+              numberOfChannels: 1, bitrate: 32000,
+              opus: { frameDuration: 20000 } });
+            var quadro = 480; // 20ms a 24kHz
+            for (var i = 0; i < pcm.amostras.length; i += quadro) {
+              var fatia = pcm.amostras.subarray(i,
+                Math.min(pcm.amostras.length, i + quadro));
+              var dado = new AudioData({
+                format: 'f32-planar', sampleRate: 24000,
+                numberOfFrames: fatia.length, numberOfChannels: 1,
+                timestamp: Math.round(i / 24000 * 1000000),
+                data: fatia
+              });
+              encoder.encode(dado);
+              dado.close();
+            }
+          } catch (e) { reject(e); return; }
+          encoder.flush().then(function () {
+            try { encoder.close(); } catch (e) {}
+            if (erro) reject(erro);
+            else if (!pacotes.length) reject(new Error('Opus vazio'));
+            else resolve(muxOggOpus(pacotes, 24000));
+          }, reject);
+        });
+      });
+    });
+  }
+  /* Comprime o que vai para o cache; se qualquer passo falhar,
+     devolve o original (nunca perde o áudio por causa do formato). */
+  function comprimirParaCache(blob) {
+    if (!blob || !blob.size) return Promise.resolve(blob);
+    if (/opus|ogg|mpeg|mp3|mp4|aac/i.test(blob.type || '')) {
+      return Promise.resolve(blob);
+    }
+    return codificarOpus(blob).then(function (opus) {
+      if (opus && opus.size && opus.size < blob.size) {
+        opus.__formato = 'opus';
+        return opus;
+      }
+      return blob;
+    }).catch(function () { return blob; });
+  }
   function neuralSpeed() { return velocidadeAssada(); }
   /* Blob de um pedaço: Colab (qualquer velocidade) -> cache da
      velocidade assada -> cache assado a 1× (playbackRate ajusta)
@@ -1683,6 +1904,11 @@
                         }
                         blob.__rateBase = assada;
                         blob.__cacheHit = false;
+                        return comprimirParaCache(blob).then(function (guardavel) {
+                        guardavel.__rateBase = assada;
+                        guardavel.__cacheHit = false;
+                        if (blob.__diag) guardavel.__diag = blob.__diag;
+                        blob = guardavel;
                         var gravar = audioCacheGravar(chaveAtual, blob, metaCacheAtual());
                         if (opcoes.origem === 'pregerar' ||
                             opcoes.origem === 'aquecer') {
@@ -1697,6 +1923,7 @@
                           .catch(function () {});
                         blob.__cacheOk = false;
                         return blob;
+                        });
                       });
                   });
               });
@@ -2633,10 +2860,15 @@
        em lote no navegador (WebCodecs + mux WebM/Ogg) ainda não é
        confiável em todo aparelho e o <audio> de alguns navegadores
        não toca Opus: fica a conta visível, o formato segue WAV. */
-    return isOnlineRapida(vozId) ? 430 : 3430;
+    if (isOnlineRapida(vozId)) return 430;
+    return opusSuporte ? 286 : 3430;
   }
   function bytesPorCharOpus(vozId) {
     return isOnlineRapida(vozId) ? 430 : 286;
+  }
+  function formatoPre(vozId) {
+    if (isOnlineRapida(vozId)) return 'MP3';
+    return opusSuporte ? 'Opus' : 'WAV';
   }
   function vozCatalogoPre(id) {
     return isOnlineRapida(id) ||
@@ -2833,8 +3065,9 @@
         Date.now() - preEstimativaCache.em < 60000) {
       return Promise.resolve(preEstimativaCache.valor);
     }
+    return sondarOpus().then(function () {
     return montarTarefasPre(livro, escopo, capituloAlvo, fraseInicio,
-      vozParaConta).then(function (montado) {
+      vozParaConta); }).then(function (montado) {
       return conferirGuardadasPre(montado.tarefas, vozParaConta,
         velocidadeAssada(), null, function (t) {
           return { livroId: livro && livro.id, capitulo: t.cap };
@@ -2859,6 +3092,13 @@
                 espaco.tetoBytes ||
                (espaco.protegidosBytes || 0) +
                  resumo.bytesNovosEstimados <= espaco.tetoBytes),
+            /* Não caber inteiro NÃO desabilita: prepara em partes
+               retomáveis (capítulos prontos primeiro, ouve parcial,
+               continua quando liberar espaço). */
+            cabeEmPartes: true,
+            formato: formatoPre(vozParaConta),
+            quotaBytes: espaco.quotaBytes || 0,
+            persistente: !!espaco.persistente,
             avisoTermico: !isOnlineRapida(vozId) && escopo === 'livro'
               ? 'Gerar o livro inteiro no aparelho esquenta e gasta ' +
                 'bateria: melhor na tomada, ou prepare capítulo/janela.'
@@ -2925,6 +3165,8 @@
       espacoBytes: job.espacoBytes || 0,
       tetoBytes: job.tetoBytes || CACHE_MAX_BYTES,
       marcado: !!job.marcado,
+      emPartes: !!job.emPartes,
+      formato: job.formato || formatoPre(job.vozId),
       erro: job.erro ? String(job.erro.message || job.erro) : '',
       iniciadoEm: job.iniciadoEm || 0,
       atualizadoEm: job.atualizadoEm || 0,
@@ -3060,6 +3302,8 @@
     if (job.liberarEspera) job.liberarEspera();
   }
   function executarPre(job) {
+    return sondarOpus().then(function () {
+    job.formato = formatoPre(job.vozId);
     job.fase = 'conferindo';
     job.status = job.pausado ? 'pausado' : 'conferindo';
     emitirPre(job, true);
@@ -3132,26 +3376,10 @@
       return Player.espacoAudioCache().then(function (espaco) {
         job.espacoBytes = espaco.bytes;
         job.tetoBytes = espaco.tetoBytes;
-        if (job.bytesEstimados > espaco.tetoBytes) {
-          throw new Error('Não cabe neste aparelho: são cerca de ' +
-            Math.round(job.bytesEstimados / 1048576) +
-            ' MB de áudio e o limite do cache é ' +
-            Math.round(espaco.tetoBytes / 1048576) +
-            ' MB. Prepare o capítulo ou a janela.');
-        }
-        /* Cache cheio de não-protegido não bloqueia: a poda LRU
-           abre espaço durante a geração (protegido nunca sai). */
-        if (espaco.bytes + job.bytesNovosEstimados > espaco.tetoBytes &&
-            (espaco.protegidosBytes || 0) + job.bytesNovosEstimados >
-              espaco.tetoBytes) {
-          throw new Error('Não cabe agora: faltam cerca de ' +
-            Math.round(job.bytesNovosEstimados / 1048576) +
-            ' MB novos e o cache já usa ' +
-            Math.round(espaco.bytes / 1048576) + ' MB de ' +
-            Math.round(espaco.tetoBytes / 1048576) +
-            ' MB. Apague áudios guardados em Vozes ou prepare só ' +
-            'o capítulo/janela.');
-        }
+        job.emPartes = job.bytesEstimados > espaco.tetoBytes ||
+          (espaco.protegidosBytes || 0) + job.bytesNovosEstimados >
+            espaco.tetoBytes;
+        job.formato = formatoPre(job.vozId);
         job.fase = 'gerando';
         job.status = job.pausado ? 'pausado' : 'gerando';
         emitirPre(job, true);
@@ -3182,8 +3410,9 @@
                 job.emVoo--;
                 if (blob && blob.__cacheOk === false) {
                   job.falhasCache++;
-                  throw new Error('O áudio gerado não coube no cache ' +
-                    'deste aparelho.');
+                  throw new Error('Espaço do aparelho cheio por agora: ' +
+                    'o que já ficou pronto dá para ouvir offline e ' +
+                    'continuar depois retoma daqui (preparo em partes).');
                 }
                 contabilizarPre(job, t,
                   duplicado || !!(blob && blob.__cacheHit),
@@ -3241,6 +3470,7 @@
       });
       if (job.status === 'erro') throw job.erro;
       return resultado;
+    });
     });
   }
   function iniciarPre(livro, escopo, onProgress, opcoes) {
@@ -3968,11 +4198,17 @@
               }
             });
           });
-          return { itens: partes[0].keys.length + partes[1].keys.length,
-                   bytes: partes[0].total + partes[1].total,
-                   tetoBytes: CACHE_MAX_BYTES,
-                   protegidosBytes: protegidosBytes,
-                   protegidosItens: protegidosItens };
+          var bytesAudio = partes[0].total + partes[1].total;
+          return atualizarTetoCache(bytesAudio).then(function (teto) {
+            return { itens: partes[0].keys.length + partes[1].keys.length,
+                     bytes: bytesAudio,
+                     tetoBytes: teto,
+                     quotaBytes: quotaCacheInfo.quotaBytes,
+                     usoBytes: quotaCacheInfo.usoBytes,
+                     persistente: quotaCacheInfo.persistente,
+                     protegidosBytes: protegidosBytes,
+                     protegidosItens: protegidosItens };
+          });
         })
         .catch(function () {
           return { itens: 0, bytes: 0, tetoBytes: CACHE_MAX_BYTES };
