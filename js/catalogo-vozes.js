@@ -192,9 +192,16 @@
     FILTROS.forEach(function (f) { validos[f.id] = true; });
     var filtros = (salvo && Array.isArray(salvo.filtros) ? salvo.filtros : [])
       .filter(function (c) { return validos[c] && c !== "todas"; });
+    var unicos = filtros.filter(function (c, i) { return filtros.indexOf(c) === i; });
+    // Genero/tipo conflitantes salvos (femininas+masculinas) nunca
+    // casam: fica o primeiro de cada dimensao.
+    [["femininas", "masculinas"], ["leves", "expressivas"]].forEach(function (par) {
+      if (unicos.indexOf(par[0]) >= 0 && unicos.indexOf(par[1]) >= 0)
+        unicos = unicos.filter(function (c) { return c !== par[1]; });
+    });
     return {
       busca: salvo && typeof salvo.busca === "string" ? salvo.busca : "",
-      filtros: filtros.filter(function (c, i) { return filtros.indexOf(c) === i; })
+      filtros: unicos
     };
   }
 

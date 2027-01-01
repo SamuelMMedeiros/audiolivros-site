@@ -619,30 +619,56 @@
     var ncxItem = Object.keys(manifest).map(function (k) { return manifest[k]; })
       .filter(function (item) { return item.mediaType === 'application/x-dtbncx+xml'; })[0];
 
-    var titlesPromise = Promise.resolve({});
+    // Guide do EPUB2 = landmarks de antes: <reference type="toc" href=...>.
+    var guideLandmarks = {};
+    byLocalName(opf, 'reference').forEach(function (el) {
+      var tipo = (el.getAttribute('type') || '').trim();
+      var href = el.getAttribute('href');
+      if (!tipo || !href) return;
+      var path = resolvePath(baseDir, href);
+      (guideLandmarks[path] = guideLandmarks[path] || []).push(tipo);
+    });
+
+    var titlesPromise = Promise.resolve({ titulos: {}, landmarks: guideLandmarks });
     if (navItem) {
       titlesPromise = zip.readText(navItem.path, 16 * 1024 * 1024).then(function (html) {
         var titles = {};
-        if (!html) return titles;
+        var landmarks = {};
+        Object.keys(guideLandmarks).forEach(function (k) {
+          landmarks[k] = guideLandmarks[k].slice();
+        });
+        if (!html) return { titulos: titles, landmarks: landmarks };
         var doc = new DOMParser().parseFromString(html, 'text/html');
         var navs = doc.querySelectorAll('nav');
         var toc = null;
         navs.forEach(function (nav) {
           var type = nav.getAttribute('epub:type') || nav.getAttribute('type') || '';
           if (/toc/i.test(type)) toc = nav;
+          // Landmarks: cada link carrega o epub:type da seção
+          // (toc, bodymatter, dedication...) — sinal estrutural
+          // para classificar créditos/sumário/prefácio etc.
+          if (/landmarks/i.test(type)) {
+            nav.querySelectorAll('a[href]').forEach(function (a) {
+              var tipoLink = a.getAttribute('epub:type') || a.getAttribute('type') || '';
+              if (!tipoLink) return;
+              var path = resolvePath(dirOf(navItem.path), a.getAttribute('href'));
+              if (!path) return;
+              (landmarks[path] = landmarks[path] || []).push(tipoLink);
+            });
+          }
         });
         (toc || doc).querySelectorAll('a[href]').forEach(function (a) {
           var path = resolvePath(dirOf(navItem.path), a.getAttribute('href'));
           var label = (a.textContent || '').replace(/\s+/g, ' ').trim();
           if (path && label && !titles[path]) titles[path] = label;
         });
-        return titles;
-      }).catch(function () { return {}; });
+        return { titulos: titles, landmarks: landmarks };
+      }).catch(function () { return { titulos: {}, landmarks: guideLandmarks }; });
     } else if (ncxItem) {
       titlesPromise = zip.readText(ncxItem.path, 16 * 1024 * 1024).then(function (xml) {
         var titles = {};
         var doc = xml && parseXml(xml);
-        if (!doc) return titles;
+        if (!doc) return { titulos: titles, landmarks: guideLandmarks };
         byLocalName(doc, 'navPoint').forEach(function (point) {
           var label = firstText(point, 'text');
           var content = byLocalName(point, 'content')[0];
@@ -652,8 +678,8 @@
             if (!titles[path]) titles[path] = label;
           }
         });
-        return titles;
-      }).catch(function () { return {}; });
+        return { titulos: titles, landmarks: guideLandmarks };
+      }).catch(function () { return { titulos: {}, landmarks: guideLandmarks }; });
     }
 
     // Capa: properties=cover-image, meta cover, ou imagem chamada cover.
@@ -674,7 +700,8 @@
       : Promise.resolve(null);
 
     return Promise.all([titlesPromise, coverPromise]).then(function (parts) {
-      var titles = parts[0];
+      var titles = parts[0].titulos || {};
+      var landmarks = parts[0].landmarks || {};
       var capaBlob = parts[1];
       var chapters = [];
       var chain = Promise.resolve();
@@ -690,9 +717,27 @@
             var heading = '';
             var hMatch = html.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
             if (hMatch) heading = htmlToText(hMatch[1]).split('\n')[0].trim();
+            // epub:type e role DPUB do documento (body/section/div):
+            // é o sinal estrutural da seção (toc, dedication...).
+            var epubTipos = [];
+            var tipoRe = /epub:type\s*=\s*["']([^"']+)["']/gi;
+            var tipoMatch;
+            while ((tipoMatch = tipoRe.exec(html)) !== null && epubTipos.length < 12) {
+              epubTipos.push(tipoMatch[1]);
+            }
+            var roles = [];
+            var roleRe = /\brole\s*=\s*["'](doc-[a-z-]+)["']/gi;
+            var roleMatch;
+            while ((roleMatch = roleRe.exec(html)) !== null && roles.length < 12) {
+              roles.push(roleMatch[1]);
+            }
             chapters.push({
               titulo: titles[item.path] || heading || '',
-              texto: text
+              texto: text,
+              epubTipos: epubTipos,
+              roles: roles,
+              landmarks: landmarks[item.path] || [],
+              href: item.path
             });
           });
         });
@@ -708,27 +753,62 @@
     });
   }
 
-  // Junta capítulos minúsculos (capa, créditos, sumário) ao vizinho e
-  // quebra o texto em frases. Compartilhado entre EPUB e PDF.
+  // Classificação de seção (créditos/sumário/prefácio...) de um
+  // capítulo bruto, com posição na lista. Sem o módulo (ordem de
+  // carga), devolve null e tudo reproduz — nunca pula no escuro.
+  function classificarBruto(ch, indice, total) {
+    if (!A.Secoes) return null;
+    return A.Secoes.classificarCapitulo({
+      titulo: ch.titulo || '', texto: ch.texto || '',
+      epubTipos: ch.epubTipos, landmarks: ch.landmarks,
+      roles: ch.roles, href: ch.href, indice: indice, total: total
+    });
+  }
+  function ehSecaoForaDaHistoria(secao) {
+    return !!secao && !secao.protegido && secao.confianca >= 60;
+  }
+
+  // Junta fragmentos minúsculos ao vizinho e quebra o texto em
+  // frases. Compartilhado entre EPUB e PDF. Seção fora da história
+  // (créditos, sumário, dedicatória...) NÃO é fundida ao vizinho:
+  // ela vira capítulo próprio, classificável e pulável com aviso —
+  // fundir era o que fazia a narração ler créditos/sumário grudados
+  // no capítulo 1, sem como pular.
   function finishBook(data) {
+    var brutos = (data.chapters || []).filter(function (ch) {
+      return String(ch.texto || '').trim();
+    });
     var merged = [];
-    (data.chapters || []).forEach(function (ch) {
+    brutos.forEach(function (ch, idx) {
       var texto = String(ch.texto || '').trim();
-      if (!texto) return;
-      if (merged.length && texto.length < TINY_CHAPTER_CHARS) {
-        merged[merged.length - 1].texto += '\n\n' + texto;
-      } else if (merged.length && merged[merged.length - 1].texto.length < TINY_CHAPTER_CHARS &&
-                 !merged[merged.length - 1].titulo) {
-        merged[merged.length - 1].texto += '\n\n' + texto;
-        merged[merged.length - 1].titulo = ch.titulo || merged[merged.length - 1].titulo;
+      var secao = classificarBruto(ch, idx, brutos.length);
+      var anterior = merged[merged.length - 1];
+      if (anterior && texto.length < TINY_CHAPTER_CHARS &&
+          !ehSecaoForaDaHistoria(secao) && !ehSecaoForaDaHistoria(anterior.secao)) {
+        anterior.texto += '\n\n' + texto;
+      } else if (anterior && anterior.texto.length < TINY_CHAPTER_CHARS &&
+                 !anterior.titulo &&
+                 !ehSecaoForaDaHistoria(secao) && !ehSecaoForaDaHistoria(anterior.secao)) {
+        anterior.texto += '\n\n' + texto;
+        anterior.titulo = ch.titulo || anterior.titulo;
+        anterior.epubTipos = ch.epubTipos; anterior.landmarks = ch.landmarks;
+        anterior.roles = ch.roles; anterior.href = ch.href;
+        anterior.secao = secao;
       } else {
-        merged.push({ titulo: ch.titulo || '', texto: texto });
+        merged.push({
+          titulo: ch.titulo || '', texto: texto,
+          epubTipos: ch.epubTipos, landmarks: ch.landmarks,
+          roles: ch.roles, href: ch.href, secao: secao
+        });
       }
     });
     var capitulos = merged.map(function (ch, i) {
+      // Reclassifica com a posição final (a fusão mexe nos índices).
+      var secao = classificarBruto(ch, i, merged.length) || ch.secao;
       return {
         titulo: ch.titulo || ('Capítulo ' + (i + 1)),
-        frases: splitSentences(ch.texto)
+        frases: splitSentences(ch.texto),
+        secao: secao
       };
     }).filter(function (ch) { return ch.frases.length; });
 
@@ -741,7 +821,8 @@
         'Tente uma cópia menor ou dividida em partes.');
     }
     var avisos = data.avisos || [];
-    if (!data.capaBlob) avisos.push('Sem capa no arquivo; dá para buscar nos metadados.');
+    if (!data.capaBlob && !avisos.some(function (a) { return /capa/i.test(a); }))
+      avisos.push('Sem capa no arquivo; dá para buscar nos metadados.');
     return {
       titulo: data.titulo || 'Sem título',
       autor: data.autor || '',
@@ -1050,7 +1131,10 @@
     });
     chapters = chapters.filter(function (c) { return c.texto.trim() || c.titulo; });
     var withText = chapters.filter(function (c) { return c.texto.trim().length > 0; });
-    if (withText.length >= 2) return chapters;
+    // Um capitulo unico com titulo tambem e capitulo de verdade:
+    // sem isso ele virava "Parte 1" e o titulo era narrado como frase.
+    if (withText.length >= 2 || (withText.length === 1 && withText[0].titulo))
+      return chapters;
     // Sem capítulos de verdade: blocos de tamanho parecido.
     var full = lines.join('\n').trim();
     if (!full) return chapters;
@@ -1091,9 +1175,20 @@
         if (headingParts.length >= 2) {
           chapters = parts.map(function (part) {
             var h = part.match(/^\s*<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
+            var tiposHtml = [];
+            var tipoReHtml = /epub:type\s*=\s*["']([^"']+)["']/gi;
+            var mHtml;
+            while ((mHtml = tipoReHtml.exec(part.slice(0, 4000))) !== null &&
+                   tiposHtml.length < 8) tiposHtml.push(mHtml[1]);
+            var rolesHtml = [];
+            var roleReHtml = /\brole\s*=\s*["'](doc-[a-z-]+)["']/gi;
+            while ((mHtml = roleReHtml.exec(part.slice(0, 4000))) !== null &&
+                   rolesHtml.length < 8) rolesHtml.push(mHtml[1]);
             return {
               titulo: h ? htmlToText(h[1]).split('\n')[0].trim() : '',
-              texto: htmlToText(part)
+              texto: htmlToText(part),
+              epubTipos: tiposHtml,
+              roles: rolesHtml
             };
           }).filter(function (c) { return c.texto.trim(); });
         } else {

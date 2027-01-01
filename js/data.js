@@ -368,7 +368,7 @@
       if (parsed.protocol !== 'https:') return null;
       var host = parsed.hostname.toLowerCase();
       var ok = COVER_HOSTS.indexOf(host) !== -1 ||
-        /\.(ssl-images-amazon|media-amazon|archive)\.com$/.test(host) ||
+        /\.(ssl-images-amazon|media-amazon)\.com$/.test(host) ||
         host === 'archive.org' || /\.archive\.org$/.test(host);
       return ok ? u : null;
     } catch (e) { return null; }
@@ -438,7 +438,11 @@
                 livroId: bookId,
                 indice: typeof ch.indice === 'number' ? ch.indice : i,
                 titulo: ch.titulo || ('Capítulo ' + (i + 1)),
-                frases: Array.isArray(ch.frases) ? ch.frases : []
+                frases: Array.isArray(ch.frases) ? ch.frases : [],
+                // Classificação da seção (créditos/sumário/...):
+                // validada na entrada; inválida vira null e a
+                // interface reclassifica pelo título/texto.
+                secao: A.Secoes ? A.Secoes.sanitizarSecao(ch.secao) : null
               });
             });
             resolve((chapters || []).length);
@@ -722,6 +726,19 @@
         book.duracaoEstimadaMs = clampNum(raw.duracaoEstimadaMs, 0, 1e12, 0);
         book.corCapa = /^#[0-9a-f]{6}$/i.test(String(raw.corCapa || ''))
           ? raw.corCapa : '';
+        // Seções fora da história: modo e escolhas por livro viajam
+        // no backup (validados; valor inventado não entra).
+        book.modoSecoes = ['recomendada', 'tudo'].indexOf(raw.modoSecoes) >= 0
+          ? raw.modoSecoes : null;
+        book.secoesEscolhas = A.Secoes
+          ? A.Secoes.sanitizarEscolhas(raw.secoesEscolhas) : {};
+        var ponto = raw.pontoLeitura && typeof raw.pontoLeitura === 'object'
+          ? raw.pontoLeitura : null;
+        book.pontoLeitura = ponto ? {
+          capitulo: Math.round(clampNum(ponto.capitulo, 0, 20000, 0)),
+          frase: Math.round(clampNum(ponto.frase, 0, 1000000, 0)),
+          atualizadoEm: clampNum(ponto.atualizadoEm, 0, Date.now(), 0)
+        } : null;
         return book;
       }
       var chaptersByBook = {};
@@ -731,7 +748,8 @@
           indice: Math.round(clampNum(ch.indice, 0, 20000, 0)),
           titulo: textoCurto(ch.titulo, 300),
           frases: (Array.isArray(ch.frases) ? ch.frases : [])
-            .map(function (f) { return textoCurto(f, 20000); })
+            .map(function (f) { return textoCurto(f, 20000); }),
+          secao: A.Secoes ? A.Secoes.sanitizarSecao(ch.secao) : null
         });
       });
       var bookmarksByBook = {};

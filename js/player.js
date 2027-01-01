@@ -411,11 +411,19 @@
     vozEfetivaNome: '',
     vozFallbackMotivo: '',   // por que a efetiva difere da escolhida
     posicaoSegundos: 0,      // posição estimada no capítulo
-    duracaoCapituloSegundos: 0
+    duracaoCapituloSegundos: 0,
+    // Seção fora da história pulada por último (nunca em silêncio:
+    // a interface mostra categoria/confiança e "ouvir mesmo assim").
+    secaoPulada: null,       // {indice,titulo,rotulo,confianca,em}
+    secaoAguardando: null    // {indice,titulo,rotulo,confianca} perguntando
   };
 
   var onState = null;
   var onError = null;
+  var onPerguntarSecao = null; // (info) -> Promise<'pular'|'ouvir'|...>
+  var onSecaoPulada = null;    // (info) -> aviso na interface
+  var pendenteDecisaoSecao = -1; // capítulo aguardando decisão ao dar play
+  var resolvendoSecao = false;   // evita avanço duplo durante a pergunta
   var consecutiveErrors = 0; // freio: 3 erros seguidos param a narração
   var playToken = 0;         // guarda de geração do play() assíncrono
   var book = null;           // livro atual (objeto completo, com capaBlob)
@@ -839,6 +847,116 @@
     state.totalFrases = ch ? ch.frases.length : 0;
   }
 
+  /* ---------- seções fora da história ----------
+     Créditos/sumário/dedicatória/prefácio/notas/apêndice são
+     classificados (js/secoes.js) e a leitura decide: ouvir, pular
+     COM AVISO ou perguntar. Prólogo/epílogo/desconhecido sempre
+     reproduzem; toque explícito na seção sempre ouve. */
+  function classificacaoCapitulo(indice) {
+    var ch = chapters[indice];
+    if (!ch || !A.Secoes) return null;
+    if (!ch.secao) {
+      // Livro antigo (sem classificação gravada): classifica pelo
+      // título/texto/posição e guarda no objeto da sessão.
+      ch.secao = A.Secoes.classificarCapitulo({
+        titulo: ch.titulo, frases: ch.frases,
+        indice: indice, total: chapters.length
+      });
+    }
+    return ch.secao;
+  }
+  function decisaoCapitulo(indice, explicito) {
+    if (!A.Secoes || !book) return 'ouvir';
+    var escolhas = book.secoesEscolhas || {};
+    return A.Secoes.decidir(classificacaoCapitulo(indice), {
+      escolha: escolhas[String(indice)] || null,
+      modo: book.modoSecoes || null,
+      explicito: !!explicito
+    });
+  }
+  function registrarEscolhaSecao(indice, escolha) {
+    if (!book) return;
+    if (!book.secoesEscolhas || typeof book.secoesEscolhas !== 'object') {
+      book.secoesEscolhas = {};
+    }
+    book.secoesEscolhas[String(indice)] = escolha;
+  }
+  function infoSecao(indice) {
+    var ch = chapters[indice] || {};
+    var secao = classificacaoCapitulo(indice) || {};
+    return {
+      indice: indice,
+      titulo: ch.titulo || ('Capítulo ' + (indice + 1)),
+      categoria: secao.categoria || 'desconhecido',
+      rotulo: secao.rotulo || 'Seção',
+      confianca: secao.confianca || 0,
+      motivos: secao.motivos || []
+    };
+  }
+  function avisarSecaoPulada(indice) {
+    var info = infoSecao(indice);
+    info.em = Date.now();
+    state.secaoPulada = info;
+    if (onSecaoPulada) {
+      try { onSecaoPulada(info); } catch (e) { /* aviso não quebra a leitura */ }
+    }
+  }
+  /*
+   * Resolve a partir de `inicio`: pula (avisando) as seções que a
+   * regra manda pular e pergunta nas duvidosas, até achar um
+   * capítulo para ouvir. Resolve com o índice final, ou -1 se o
+   * livro acabou / a pessoa parou no meio da pergunta.
+   * opcoes: {explicito, soPular (não pergunta: para no duvidoso e
+   * marca pendenteDecisaoSecao), token (playToken da chamada)}
+   */
+  function resolverSecoes(inicio, opcoes) {
+    opcoes = opcoes || {};
+    var indice = inicio;
+    var visitados = {};
+    function passo() {
+      while (indice < chapters.length && !visitados[indice]) {
+        visitados[indice] = true;
+        var decisao = decisaoCapitulo(indice, opcoes.explicito && indice === inicio);
+        if (decisao === 'ouvir') return Promise.resolve(indice);
+        if (decisao === 'pular') {
+          avisarSecaoPulada(indice);
+          indice++;
+          continue;
+        }
+        // perguntar
+        if (opcoes.soPular || !onPerguntarSecao) {
+          if (opcoes.soPular) pendenteDecisaoSecao = indice;
+          return Promise.resolve(indice);
+        }
+        var info = infoSecao(indice);
+        state.secaoAguardando = info;
+        emit();
+        var token = opcoes.token;
+        return Promise.resolve()
+          .then(function () { return onPerguntarSecao(info); })
+          .catch(function () { return 'ouvir'; })
+          .then(function (resposta) {
+            state.secaoAguardando = null;
+            if (token != null && token !== playToken) return -1;
+            if (resposta === 'pular') {
+              registrarEscolhaSecao(indice, 'pular');
+              avisarSecaoPulada(indice);
+              indice++;
+              return passo();
+            }
+            // 'ouvir' grava a escolha; cancelar/Esc ouve sem gravar
+            // (na dúvida reproduz e pergunta de novo na próxima vez).
+            if (resposta === 'ouvir') registrarEscolhaSecao(indice, 'ouvir');
+            return indice;
+          });
+      }
+      // Esgotou os capítulos (tudo pulável): devolve o fim, não -1
+      // (-1 é só cancelamento durante a pergunta).
+      return Promise.resolve(indice);
+    }
+    return passo();
+  }
+
   // Geração por demanda no site: normaliza as frases do capítulo atual
   // e dos próximos (capitulosFrente) para a voz não esperar nada.
   function prepareAhead() {
@@ -870,6 +988,12 @@
     if (!book || !A.DB) return Promise.resolve();
     book.capituloAtual = state.capitulo;
     book.fraseAtual = state.frase;
+    // Referência persistente do ponto de leitura (capítulo/frase),
+    // mostrada na interface e restaurada ao reabrir o livro.
+    book.pontoLeitura = {
+      capitulo: state.capitulo, frase: state.frase,
+      atualizadoEm: Date.now()
+    };
     book.ultimoPlay = Date.now();
     book.velocidade = state.velocidade;
     if (book.status !== 'OUVIDO') book.status = 'OUVINDO';
@@ -1191,14 +1315,12 @@
     if (A.KokoroVoices && A.KokoroVoices.isKokoro(id) &&
         A.KokoroVoices.suportado() && !A.KokoroVoices.isDownloaded()) {
       return 'A Dora e as vozes do catálogo ainda não foram baixadas neste ' +
-        'aparelho. Toque no chip Voz no player (ou abra Vozes) e baixe uma ' +
-        'vez, de preferência no Wi-Fi.';
+        'aparelho. Abra Vozes e baixe uma vez, de preferência no Wi-Fi.';
     }
     if (A.PiperVoices && A.PiperVoices.isNeural(id) &&
         !A.PiperVoices.isDownloaded(id)) {
       return 'A voz escolhida ainda não foi baixada neste aparelho. ' +
-        'Toque no chip Voz no player (ou abra Vozes) e baixe uma vez, ' +
-        'de preferência no Wi-Fi.';
+        'Abra Vozes e baixe uma vez, de preferência no Wi-Fi.';
     }
     return '';
   }
@@ -1983,38 +2105,67 @@
     if (onError) { try { onError(state.erro); } catch (e) {} }
   }
 
-  function advanceChapterOrFinish() {
-    if (state.sonoFimCapitulo) {
-      state.sonoFimCapitulo = false;
-      // Fica no começo do próximo capítulo, pausado.
-      if (state.capitulo + 1 < chapters.length) {
-        state.capitulo++;
-        state.frase = 0;
-        syncChapterState();
-        prepareAhead();
-      }
-      pauseInternal();
-      saveProgress();
-      emit();
-      return;
-    }
-    if (state.capitulo + 1 < chapters.length) {
-      state.capitulo++;
-      state.frase = 0;
-      syncChapterState();
-      prepareAhead();
-      saveProgress();
-      emit();
-      speakCurrent();
-      return;
-    }
-    // Fim do livro.
+  function terminarLivro() {
     state.tocando = false;
     flushListeningSeconds();
     stopKeepAlive();
     saveProgress({ status: 'OUVIDO' });
     emit();
     updateMediaSession();
+  }
+
+  function advanceChapterOrFinish() {
+    if (resolvendoSecao) return; // pergunta aberta: não avança 2x
+    if (state.sonoFimCapitulo) {
+      state.sonoFimCapitulo = false;
+      // Fica no começo do próximo capítulo que vai ser ouvido,
+      // pausado. Seção pulável é pulada com aviso; duvidosa para
+      // aqui e a pergunta acontece no próximo play.
+      var proximoSono = state.capitulo + 1;
+      pauseInternal();
+      if (proximoSono < chapters.length) {
+        resolvendoSecao = true;
+        resolverSecoes(proximoSono, { soPular: true }).then(function (destino) {
+          resolvendoSecao = false;
+          if (destino >= 0 && destino < chapters.length) {
+            state.capitulo = destino;
+            state.frase = 0;
+            syncChapterState();
+            prepareAhead();
+          }
+          saveProgress();
+          emit();
+        });
+      } else {
+        saveProgress();
+        emit();
+      }
+      return;
+    }
+    if (state.capitulo + 1 < chapters.length) {
+      var proximo = state.capitulo + 1;
+      // Avanço natural respeita a regra das seções: pula avisando
+      // ou pergunta (pausando a narração enquanto pergunta).
+      resolvendoSecao = true;
+      var tokenAvanco = playToken;
+      resolverSecoes(proximo, { token: tokenAvanco }).then(function (destino) {
+        resolvendoSecao = false;
+        if (destino === -1 && tokenAvanco !== playToken) return; // parou
+        if (destino < 0 || destino >= chapters.length) {
+          terminarLivro();
+          return;
+        }
+        state.capitulo = destino;
+        state.frase = 0;
+        syncChapterState();
+        prepareAhead();
+        saveProgress();
+        emit();
+        speakCurrent();
+      });
+      return;
+    }
+    terminarLivro();
   }
 
   function pauseInternal(opcoes) {
@@ -2166,9 +2317,24 @@
   var Player = {
     state: state,
 
+    // Classificação/decisão da seção de um capítulo do livro atual
+    // (para a lista de capítulos mostrar categoria/confiança/estado).
+    secaoDoCapitulo: function (indice) {
+      if (!chapters[indice]) return null;
+      var info = infoSecao(indice);
+      info.decisao = decisaoCapitulo(indice, false);
+      info.escolha = book && book.secoesEscolhas
+        ? (book.secoesEscolhas[String(indice)] || null) : null;
+      return info;
+    },
+
     init: function (options) {
       onState = options && options.onState ? options.onState : null;
       onError = options && options.onError ? options.onError : null;
+      onPerguntarSecao = options && options.onPerguntarSecao
+        ? options.onPerguntarSecao : null;
+      onSecaoPulada = options && options.onSecaoPulada
+        ? options.onSecaoPulada : null;
       bindMediaSessionHandlers();
       if (synth && synth.addEventListener) {
         synth.addEventListener('voiceschanged', function () { emit(); });
@@ -2177,10 +2343,15 @@
       return Player;
     },
 
-    // play(book, capitulo?, frase?) — sem posição explícita, respeita
-    // o ajuste retomarAoAbrir: ligado retoma de onde parou, desligado
-    // começa do início. Capítulo/frase explícitos sempre vencem.
-    play: function (bookToPlay, capitulo, frase) {
+    // play(book, capitulo?, frase?, opcoes?) — sem posição explícita,
+    // respeita o ajuste retomarAoAbrir: ligado retoma de onde parou,
+    // desligado começa do início. Capítulo/frase explícitos sempre
+    // vencem. opcoes.explicito = a pessoa tocou nesta seção/capítulo
+    // (ouve mesmo se for créditos/sumário); sem isso, começar no
+    // início de uma seção fora da história segue a regra dela
+    // (pular com aviso / perguntar). Retomar no meio dela ouve.
+    play: function (bookToPlay, capitulo, frase, opcoes) {
+      opcoes = opcoes || {};
       if (!bookToPlay) return Promise.resolve(false);
       unlockNeuralAudio();
       /* Play NÃO joga fora aquecimento/cache nem cancela a fila:
@@ -2277,9 +2448,40 @@
         neuralAtual = null;
         if (synth) synth.cancel();
         startKeepAlive();
-        saveProgress();
-        speakCurrent();
-        return true;
+        pendenteDecisaoSecao = -1;
+        if (opcoes.explicito || state.frase > 0) {
+          saveProgress();
+          speakCurrent();
+          return true;
+        }
+        // Começo de capítulo: seção fora da história pode ser
+        // pulada (com aviso) ou gerar a pergunta antes de narrar.
+        resolvendoSecao = true;
+        return resolverSecoes(state.capitulo, { token: token })
+          .then(function (destino) {
+            resolvendoSecao = false;
+            if (token !== playToken || destino === -1) return false;
+            if (destino >= chapters.length) {
+              // Tudo o que restava era seção pulável: fica no fim,
+              // pausado e avisado — nunca silêncio sem explicação.
+              state.capitulo = chapters.length - 1;
+              syncChapterState();
+              state.frase = Math.max(0, state.totalFrases - 1);
+              state.tocando = false;
+              saveProgress();
+              emit();
+              return true;
+            }
+            if (destino !== state.capitulo) {
+              state.capitulo = destino;
+              state.frase = 0;
+              syncChapterState();
+              prepareAhead();
+            }
+            saveProgress();
+            speakCurrent();
+            return true;
+          });
       });
     },
 
@@ -2320,6 +2522,30 @@
         return Promise.resolve(true);
       }
       pausaRetomavel = null;
+      /* Parou (sono) no começo de uma seção duvidosa: pergunta
+         antes de narrar, igual ao avanço natural. */
+      if (pendenteDecisaoSecao === state.capitulo && state.frase === 0 &&
+          decisaoCapitulo(state.capitulo, false) !== 'ouvir') {
+        pendenteDecisaoSecao = -1;
+        resolvendoSecao = true;
+        var tokenToggle = playToken;
+        return resolverSecoes(state.capitulo, { token: tokenToggle })
+          .then(function (destino) {
+            resolvendoSecao = false;
+            if (tokenToggle !== playToken || destino === -1) return false;
+            if (destino >= chapters.length) { terminarLivro(); return true; }
+            if (destino !== state.capitulo) {
+              state.capitulo = destino;
+              state.frase = 0;
+              syncChapterState();
+              prepareAhead();
+            }
+            saveProgress();
+            speakCurrent();
+            return true;
+          });
+      }
+      pendenteDecisaoSecao = -1;
       /* Seek/skip feito pausado (ou pause da voz do navegador):
          retoma do ponto registrado, não do começo da frase. */
       speakCurrent({ inicioChars: consumirInicioPendente() });
@@ -2343,6 +2569,7 @@
     seekSentence: function (i) {
       var ch = currentChapter();
       if (!ch) return;
+      pendenteDecisaoSecao = -1; // ponto escolhido pela pessoa
       state.frase = clamp(Math.round(Number(i) || 0), 0, Math.max(0, ch.frases.length - 1));
       saveProgress();
       restartIfPlaying();
@@ -2402,6 +2629,7 @@
       }
       state.capitulo = cap;
       state.frase = fra;
+      pendenteDecisaoSecao = -1; // navegação explícita ouve onde pousou
       syncChapterState();
       prepareAhead();
       saveProgress();

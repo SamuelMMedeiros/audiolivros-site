@@ -53,8 +53,13 @@
       var s = document.createElement('script');
       s.src = src;
       s.async = true;
-      s.onload = resolve;
+      var timer = setTimeout(function () {
+        s.remove();
+        reject(new Error('O serviço do Google demorou demais. Confira a conexão e tente de novo.'));
+      }, 15000);
+      s.onload = function () { clearTimeout(timer); resolve(); };
       s.onerror = function () {
+        clearTimeout(timer);
         reject(new Error('Não carregou o serviço do Google. Confira a conexão.'));
       };
       document.head.appendChild(s);

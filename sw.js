@@ -6,15 +6,15 @@
    Motor das vozes (jsDelivr pinado) e fontes ganham cache runtime
    para a
    voz baixada funcionar em modo avião de verdade. */
-const CACHE = "audiolivros-shell-v20";
+const CACHE = "audiolivros-shell-v22";
 const MOTOR_CACHE = "audiolivros-motor-v1";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg",
   "./icon-192.png", "./icon-512.png",
-  "./css/styles.css?v=19", "./js/config-conta.js?v=12", "./js/data.js?v=20",
-  "./js/importer.js?v=12",
-  "./js/tts-piper.js?v=21", "./js/tts-kokoro.js?v=11", "./js/player.js?v=27",
-  "./js/conta.js?v=14", "./js/drive.js?v=13", "./js/catalogo-vozes.js?v=17",
-  "./js/pwa.js?v=2", "./js/app.js?v=31",
+  "./css/styles.css?v=21", "./js/config-conta.js?v=12", "./js/data.js?v=22",
+  "./js/secoes.js?v=1", "./js/importer.js?v=14",
+  "./js/tts-piper.js?v=21", "./js/tts-kokoro.js?v=11", "./js/player.js?v=29",
+  "./js/conta.js?v=14", "./js/drive.js?v=14", "./js/catalogo-vozes.js?v=18",
+  "./js/pwa.js?v=2", "./js/app.js?v=33",
   "./js/tts-worker.js?v=19", "./js/tts-kokoro-worker.js?v=9"];
 const MOTOR_PERMITIDO = [
   /^https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@1\.22\.0\/dist\//,

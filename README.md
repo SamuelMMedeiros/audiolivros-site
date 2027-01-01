@@ -4,7 +4,10 @@ Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
 antes de salvar (sempre), ouvir com a voz do navegador ou com o catálogo de 14 vozes com filtro
 (leves offline Piper/Kokoro e expressivas geradas em lote), prateleiras, busca com filtros,
-marcadores com nota, leitura acompanhada com destaque por frase,
+marcadores com nota, leitura acompanhada com destaque por frase
+(toque/toque longo numa frase ou "Escolher ponto" para ler a partir
+dali, com o ponto capítulo/frase gravado no livro), seções fora da
+história identificadas e puláveis com aviso (abaixo),
 timer de sono, velocidade, ajustes completos, conta própria com
 estatísticas registradas nela, backup opcional no Google Drive
 (só o livro) e backup em JSON. HTML/CSS/JS puro, sem framework e sem build.
@@ -18,6 +21,7 @@ css/styles.css      Material 3 Expressive (índigo/violeta claro/escuro)
 js/app.js           interface: biblioteca, busca, vozes, ajustes, importar, player
 js/data.js          IndexedDB (livros, capítulos, marcadores, cache) + ajustes
 js/importer.js      leitura de EPUB/PDF/TXT/MD/HTML e busca de metadados
+js/secoes.js        classificação pura de seções fora da história (testável)
 js/player.js        narração (Web Speech + neural), vozes, timer de sono
 js/catalogo-vozes.js catálogo de 14 vozes + filtro puro (busca/chips/favoritas)
 js/tts-piper.js     vozes Piper (4 das 13): download sob demanda (OPFS)
@@ -34,6 +38,33 @@ netlify.toml        publicação + cache curto em CSS/JS/HTML + CSP
 Assets são versionados no endereço (`?v=3`) e o `netlify.toml` manda
 `max-age=0, must-revalidate` em HTML/CSS/JS — o celular nunca pega HTML novo
 com CSS antigo. Ao publicar uma versão nova, suba o `?v=` no `index.html`.
+
+## Seções fora da história (créditos, sumário, prefácio…)
+
+Na importação (EPUB/PDF/TXT/MD/HTML) cada capítulo/seção é
+classificado combinando sinais — `epub:type`/landmarks/guide do
+EPUB, título, conteúdo (©/ISBN, lista com páginas, notas numeradas…)
+e posição no livro (posição nunca decide sozinha; nenhum sinal
+sozinho autoriza pular). A confiança decide, de forma conservadora:
+**≥ 85%** sugere pular, **60–84%** pergunta, **< 60%** reproduz.
+Prólogo, epílogo, capítulo numerado e o desconhecido **sempre**
+reproduzem.
+
+A revisão de importação mostra cada seção com categoria e
+confiança e deixa escolher **Ouvir tudo** ou **Recomendada**
+(≥ 85% pula, 60–84% ouve), trocável seção a seção. Na leitura,
+seção pulada nunca é silêncio: avisa (banner no player/toast),
+oferece "ouvir mesmo assim" e continua navegável na lista de
+capítulos (detalhe do livro e botão Capítulos do player), onde a
+escolha pular/ouvir pode ser trocada — e fica lembrada por livro
+(`modoSecoes`/`secoesEscolhas`, também no backup JSON). Livro
+importado antes deste recurso pergunta na primeira vez. Nada é
+apagado: pular é só não narrar na passagem automática; tocar na
+seção sempre ouve.
+
+Testes: `../audiolivros-testes/secoes.test.mjs` (unitários,
+`node --test`), `harness-secoes.mjs` (player em VM) e
+`headless-secoes.mjs` (Chromium mobile/desktop).
 
 ## Publicar (Netlify + GitHub)
 

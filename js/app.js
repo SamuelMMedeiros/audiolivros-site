@@ -4,6 +4,7 @@
 (function () {
   "use strict";
   var A = window.Audiolivros || {};
+  var Secoes = A.Secoes || null;
   var DB = A.DB, Settings = A.Settings, Importer = A.Importer,
       Metadata = A.Metadata, Text = A.Text, Player = A.Player, Voices = A.Voices,
       Conta = A.Conta, Drive = A.Drive, PiperVoices = A.PiperVoices,
@@ -40,7 +41,7 @@
   }
   function fmtDuracao(min) {
     if (!isFinite(min) || min <= 0) return "";
-    min = Math.round(min);
+    min = Math.max(1, Math.round(min));
     if (min < 60) return min + " min";
     var h = Math.floor(min / 60), m = min % 60;
     return h + "h" + (m ? " " + String(m).padStart(2, "0") + "min" : "");
@@ -67,6 +68,11 @@
   var vozesAssinatura = "";   // detecta voz nova/tardia (voiceschanged)
   var vozesTimer = null;
   var livroAnexarOriginalId = null;
+  var modoEscolherPonto = false;  // "escolher ponto" no acompanhar leitura
+  var pontoEscolhido = null;      // {capitulo, frase} aguardando confirmação
+  var secaoPuladaDispensadaEm = 0; // banner de seção pulada já fechado
+  var filaSecoesPuladas = [];      // pulos aguardando o aviso agrupado
+  var timerSecoesPuladas = null;
 
   function paginaTamanho() {
     var w = window.innerWidth;
@@ -432,6 +438,71 @@
     var resta = total * (1 - progressoLivro(l));
     return resta > 1 ? "faltam " + fmtDuracao(resta) : "";
   }
+  /* ---------- seções fora da história ----------
+     Créditos/sumário/dedicatória/prefácio/notas/apêndice aparecem
+     com categoria + confiança, a escolha fica gravada por livro e
+     seção pulada continua na lista, navegável ("ouvir mesmo
+     assim"). Nada é apagado nem pulado em silêncio. */
+  function infoSecaoCapitulo(livro, capitulos, i) {
+    var ch = (capitulos || [])[i] || {};
+    var secao = ch.secao || null;
+    if (!secao && Secoes) {
+      secao = Secoes.classificarCapitulo({
+        titulo: ch.titulo, frases: ch.frases,
+        indice: i, total: (capitulos || []).length
+      });
+      ch.secao = secao; // cache da sessão (livro antigo)
+    }
+    if (!secao) return null;
+    var escolha = livro && livro.secoesEscolhas
+      ? (livro.secoesEscolhas[String(i)] || null) : null;
+    return {
+      categoria: secao.categoria, rotulo: secao.rotulo,
+      confianca: secao.confianca, acao: secao.acao,
+      protegido: !!secao.protegido, motivos: secao.motivos || [],
+      escolha: escolha,
+      decisao: Secoes ? Secoes.decidir(secao, {
+        escolha: escolha, modo: livro ? (livro.modoSecoes || null) : null
+      }) : "ouvir"
+    };
+  }
+  function secaoRelevante(info) {
+    return !!info && (info.protegido && info.categoria !== "historia" ||
+      info.confianca >= 60);
+  }
+  function textoEstadoSecao(info) {
+    if (!info) return "";
+    if (info.protegido) return "sempre reproduzido";
+    if (info.decisao === "pular") return "será pulado na leitura";
+    if (info.decisao === "perguntar") return "vou perguntar antes de narrar";
+    if (info.escolha === "ouvir") return "você escolheu ouvir";
+    return "será ouvido";
+  }
+  function seloSecaoHtml(info) {
+    if (!secaoRelevante(info)) return "";
+    var rotulo = info.protegido
+      ? info.rotulo + " · sempre reproduzido"
+      : info.rotulo + " · " + info.confianca + "% de confiança · " +
+        textoEstadoSecao(info);
+    return '<span class="selo-secao' +
+      (info.decisao === "pular" ? " pulada" : "") + '">' +
+      icone(info.decisao === "pular" ? "skip_next" : "info") +
+      esc(rotulo) + "</span>";
+  }
+  async function definirEscolhaSecao(livro, i, escolha) {
+    if (!livro) return;
+    if (!livro.secoesEscolhas || typeof livro.secoesEscolhas !== "object")
+      livro.secoesEscolhas = {};
+    if (escolha) livro.secoesEscolhas[String(i)] = escolha;
+    else delete livro.secoesEscolhas[String(i)];
+    try { await DB.putBook(livro); } catch (e) { /* fica na memória */ }
+  }
+  async function definirModoSecoes(livro, modo, limparEscolhas) {
+    if (!livro) return;
+    livro.modoSecoes = modo;
+    if (limparEscolhas) livro.secoesEscolhas = {};
+    try { await DB.putBook(livro); } catch (e) { /* fica na memória */ }
+  }
   function capaHtml(livro, selo) {
     var url = capaUrl(livro);
     var titulo = (livro && livro.titulo) || "Sem título";
@@ -546,6 +617,7 @@
         [["#sair-sim", "sim"], ["#sair-nao", "nao"]]);
       if (escolha !== "sim") return;
     }
+    if (playerAberto) fecharPlayer();
     if (Player) Player.stop();
     if (Drive) Drive.desconectarLocal();
     if (Conta && Conta.ativo()) { try { await Conta.sair(); } catch (e) {} }
@@ -618,8 +690,8 @@
   }
   function definirModoLogin(modo) {
     loginModo = modo;
-    $("#aba-entrar").setAttribute("aria-selected", String(modo === "entrar"));
-    $("#aba-criar").setAttribute("aria-selected", String(modo === "criar"));
+    $("#aba-entrar").setAttribute("aria-pressed", String(modo === "entrar"));
+    $("#aba-criar").setAttribute("aria-pressed", String(modo === "criar"));
     $("#campo-nome").hidden = modo !== "criar";
     $("#login-submit").textContent = modo === "criar" ? "Criar conta" : "Entrar";
     $("#login-senha").setAttribute("autocomplete",
@@ -893,15 +965,65 @@
       if (!q) return true;
       return fold([l.titulo, l.autor, l.serie, l.colecao, l.editora].join(" ")).indexOf(q) >= 0;
     }));
-    alvo.innerHTML = achados.length
-      ? '<p class="card-meta" style="margin-bottom:16px">' + achados.length +
+    if (achados.length) {
+      alvo.innerHTML = '<p class="card-meta" style="margin-bottom:16px">' + achados.length +
         (achados.length === 1 ? " livro encontrado" : " livros encontrados") + '</p><div class="grade">' +
-        achados.map(cardLivro).join("") + "</div>"
+        achados.map(cardLivro).join("") + "</div>";
+      return;
+    }
+    alvo.innerHTML = !livros.length
+      ? '<div class="vazio">' + icone("library_books") + "<h2>Sua biblioteca está vazia</h2>" +
+        "<p>Importe um livro e ele aparece aqui na busca.</p>" +
+        '<button type="button" class="btn btn-primario" data-acao="importar">' +
+        icone("upload") + " Importar livro</button></div>"
       : '<div class="vazio">' + icone("search") + "<h2>Nada por aqui</h2>" +
-        "<p>Nenhum livro bate com essa busca e filtros. Tente outro termo ou limpe os filtros.</p></div>";
+        "<p>Nenhum livro bate com essa busca e filtros. Tente outro termo ou limpe os filtros.</p>" +
+        '<button type="button" class="btn btn-primario" id="busca-limpar">Limpar busca e filtros</button></div>';
+    var limpar = $("#busca-limpar", alvo);
+    if (limpar) limpar.addEventListener("click", function () {
+      busca = { texto: "", status: "todos", colecao: "todas", formato: "todos" };
+      renderBusca($("#conteudo"));
+      var campo = $("#busca-texto");
+      if (campo) campo.focus();
+    });
   }
 
   /* ---------------- detalhe do livro ---------------- */
+  // Controle "ouvir tudo × recomendada" das seções fora da história
+  // (só aparece quando o livro tem alguma seção identificada).
+  function htmlControleSecoes(livro, capitulos) {
+    var infos = (capitulos || []).map(function (c, i) {
+      return infoSecaoCapitulo(livro, capitulos, i);
+    });
+    var relevantes = infos.filter(function (info) {
+      return info && !info.protegido && info.confianca >= 60;
+    });
+    if (!relevantes.length) return "";
+    var puladas = relevantes.filter(function (info) {
+      return info.decisao === "pular";
+    }).length;
+    var modo = livro.modoSecoes || null;
+    return '<p class="sub">' +
+      (puladas
+        ? puladas + (puladas === 1 ? " seção será pulada" : " seções serão puladas") +
+          " na leitura (créditos, sumário e afins). "
+        : "Seções fora da história identificadas neste livro. ") +
+      "Nada é apagado: toque numa seção pulada para ouvir mesmo assim, " +
+      "ou troque a escolha dela aqui. Prólogo e epílogo sempre reproduzem.</p>" +
+      '<div class="acoes-linha secoes-modo" role="group" ' +
+      'aria-label="Como tratar créditos, sumário e outras seções">' +
+      '<button type="button" class="btn ' +
+      (modo === "recomendada" ? "btn-primario" : "btn-tonal") +
+      '" data-secoes-modo="recomendada" aria-pressed="' +
+      (modo === "recomendada") + '">Recomendada</button>' +
+      '<button type="button" class="btn ' +
+      (modo === "tudo" ? "btn-primario" : "btn-tonal") +
+      '" data-secoes-modo="tudo" aria-pressed="' +
+      (modo === "tudo") + '">Ouvir tudo</button>' +
+      (modo ? "" : '<span class="card-meta">Sem revisão neste livro: ' +
+        "pergunto na primeira vez que chegar numa dessas seções.</span>") +
+      "</div>";
+  }
   async function renderDetalhe(main) {
     var l = livroPorId(livroAtualId);
     if (!l) { navegar("biblioteca"); return; }
@@ -920,9 +1042,9 @@
     if (l.serie) etiquetas.push(l.serie + (l.numeroSerie ? " · livro " + l.numeroSerie : ""));
     if (l.editora) etiquetas.push(l.editora + (l.ano ? " · " + l.ano : ""));
     else if (l.ano) etiquetas.push(String(l.ano));
-    if (l.paginas) etiquetas.push(l.paginas + " páginas");
+    if (l.paginas) etiquetas.push(l.paginas + (l.paginas === 1 ? " página" : " páginas"));
     if (l.formato) etiquetas.push(String(l.formato).toUpperCase());
-    if (capitulos.length) etiquetas.push(capitulos.length + " capítulos");
+    if (capitulos.length) etiquetas.push(capitulos.length + (capitulos.length === 1 ? " capítulo" : " capítulos"));
     if (totalFrases) etiquetas.push("≈ " + fmtDuracao(totalFrases * 0.07 / (l.velocidade || settings.velocidadePadrao || 1)) + " de narração");
     var colecoes = [];
     livros.forEach(function (x) { if (x.colecao && colecoes.indexOf(x.colecao) < 0) colecoes.push(x.colecao); });
@@ -939,7 +1061,9 @@
       (prog > 0 ? '<div><div class="barra-progresso" role="progressbar" aria-valuenow="' + Math.round(prog * 100) +
         '" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso"><i style="width:' + Math.round(prog * 100) +
         '%"></i></div><p class="card-meta" style="margin-top:6px">' + Math.round(prog * 100) + "% ouvido" +
-        (restanteLivro(l) ? " · " + esc(restanteLivro(l)) : "") + "</p></div>" : "") +
+        (restanteLivro(l) ? " · " + esc(restanteLivro(l)) : "") +
+        " · ponto salvo: capítulo " + (pos.capitulo + 1) +
+        " · frase " + (pos.frase + 1) + "</p></div>" : "") +
       (l.sinopse ? '<p class="sinopse">' + esc(l.sinopse) + "</p>" : "") +
       '<div class="acoes-linha">' +
       '<button type="button" class="btn btn-primario btn-grande" id="btn-ouvir">' + icone("play_arrow", "fill") +
@@ -977,7 +1101,7 @@
           '<p class="sub">Remover o original libera espaço e não apaga o livro nem a cópia no Drive; ' +
           "só impede um novo backup até anexar de novo.</p>"
         : '<p class="sub">Este livro está sem o arquivo original neste aparelho, ' +
-          "então ainda não dá para fazer backup dele no Drive. Anexe o EPUB/PDF original — " +
+          "então ainda não dá para fazer backup dele no Drive. Anexe o arquivo original — " +
           "progresso, marcadores e capítulos não mudam.</p>" +
           '<div class="acoes-linha"><button type="button" class="btn btn-tonal" id="btn-anexar-original">' +
           icone("upload_file") + " Anexar arquivo original</button></div>") +
@@ -1017,12 +1141,23 @@
       '<p class="card-meta" id="colab-status" aria-live="polite"></p></section>' +
 
       '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
+      htmlControleSecoes(l, capitulos) +
       (capitulos.length
         ? capitulos.map(function (c, i) {
-            return '<button type="button" class="capitulo-item' + (i === pos.capitulo && prog > 0 ? " atual" : "") +
+            var info = infoSecaoCapitulo(l, capitulos, i);
+            var alternar = info && !info.protegido && info.confianca >= 60
+              ? '<button type="button" class="btn btn-texto btn-secao" data-secao-alternar="' + i +
+                '" aria-label="' + (info.decisao === "pular"
+                  ? "Não pular " : "Pular na leitura ") +
+                esc(c.titulo || "Capítulo " + (i + 1)) + '">' +
+                (info.decisao === "pular" ? "Não pular" : "Pular na leitura") + "</button>"
+              : "";
+            return '<div class="capitulo-linha"><button type="button" class="capitulo-item' +
+              (i === pos.capitulo && prog > 0 ? " atual" : "") +
               '" data-capitulo="' + i + '"><span class="num">' + (i + 1) + '</span><span class="info"><b>' +
-              esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + " frases · ≈ " +
-              fmtDuracao((c.frases || []).length * 0.07) + "</span></span>" + icone("play_arrow") + "</button>";
+              esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + (((c.frases || []).length) === 1 ? " frase" : " frases") + " · ≈ " +
+              fmtDuracao((c.frases || []).length * 0.07) + "</span>" + seloSecaoHtml(info) +
+              "</span>" + icone("play_arrow") + "</button>" + alternar + "</div>";
           }).join("")
         : '<p class="sub">Nenhum capítulo guardado para este livro. Reimporte o arquivo se algo falhou.</p>') +
       "</section>" +
@@ -1055,11 +1190,16 @@
           return s + (c.frases || []).join(" ").length;
         }, 0);
         var mb = Math.max(1, Math.round(chars * 0.0032));
-        if (!window.confirm("Pré-gerar " +
-            (escopo === "capitulo" ? "o capítulo atual" : "o livro inteiro") +
-            " com a voz escolhida? São cerca de " + mb +
-            " MB de áudio guardados neste aparelho, e a geração leva um tempo " +
-            "(melhor na tomada). Dá para cancelar no meio.")) return;
+        var escolhaPreGerar = await dialogoEscolha(
+          "<h2>Pré-gerar " + (escopo === "capitulo" ? "o capítulo atual" : "o livro inteiro") + "?</h2>" +
+          "<p>Com a voz escolhida, são cerca de " + mb +
+          " MB de áudio guardados neste aparelho, e a geração leva um tempo " +
+          "(melhor na tomada). Dá para cancelar no meio.</p>" +
+          '<div class="acoes"><button type="button" class="btn btn-texto" id="pregerar-nao">Cancelar</button>' +
+          '<button type="button" class="btn btn-primario" id="pregerar-sim">' +
+          icone("download") + " Pré-gerar</button></div>",
+          [["#pregerar-sim", "sim"], ["#pregerar-nao", "nao"]]);
+        if (escolhaPreGerar !== "sim") return;
         var status = $("#pregerar-status", main);
         var cancelar = $("#btn-pregerar-cancelar", main);
         $$("[data-pregerar]", main).forEach(function (x) { x.disabled = true; });
@@ -1143,6 +1283,29 @@
     $$("[data-capitulo]", main).forEach(function (b) {
       b.addEventListener("click", function () { tocarLivro(l, Number(b.dataset.capitulo), 0); });
     });
+    $$("[data-secao-alternar]", main).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        var i = Number(b.dataset.secaoAlternar);
+        var info = infoSecaoCapitulo(l, capitulos, i);
+        var nova = info && info.decisao === "pular" ? "ouvir" : "pular";
+        await definirEscolhaSecao(l, i, nova);
+        toast(nova === "pular"
+          ? "“" + (capitulos[i].titulo || "Seção") +
+            "” será pulado na leitura — continua aqui para ouvir quando quiser."
+          : "“" + (capitulos[i].titulo || "Seção") + "” não será mais pulado.");
+        renderDetalhe(main);
+      });
+    });
+    $$("[data-secoes-modo]", main).forEach(function (b) {
+      b.addEventListener("click", async function () {
+        var modo = b.dataset.secoesModo;
+        await definirModoSecoes(l, modo, modo === "tudo");
+        toast(modo === "tudo"
+          ? "Vou ouvir tudo, incluindo créditos e sumário."
+          : "Leitura recomendada: pulo as seções fora da história, avisando.");
+        renderDetalhe(main);
+      });
+    });
     $$("[data-marcador-ouvir]", main).forEach(function (b) {
       b.addEventListener("click", function () {
         var m = marcadores.filter(function (x) { return String(x.id) === b.dataset.marcadorOuvir; })[0];
@@ -1203,7 +1366,10 @@
 
   /* ---------------- arquivo original (backup no Drive) ---------------- */
   function fmtMB(bytes) {
-    var mb = (Number(bytes) || 0) / 1000000;
+    var b = Number(bytes) || 0;
+    if (b < 1000000) return (b > 0 ? Math.max(1, Math.round(b / 1000)) : 0) + " KB";
+    var mb = b / 1000000;
+    if (mb >= 1000) return (mb / 1000).toFixed(1).replace(".", ",") + " GB";
     return (mb >= 10 ? Math.round(mb) : mb.toFixed(1).replace(".", ",")) + " MB";
   }
   async function sha256Hex(blob) {
@@ -1268,7 +1434,7 @@
   async function processarArquivo(file) {
     navegar("importar");
     var status = $("#importar-status");
-    function avisar(txt) { if (status) { status.hidden = false; status.innerHTML = icone("schedule") + esc(txt); } }
+    function avisar(txt, iconeNome) { if (status) { status.hidden = false; status.innerHTML = icone(iconeNome || "schedule") + esc(txt); } }
     avisar("Lendo “" + file.name + "”…");
     try {
       if (!Importer) throw new Error("Importador indisponível.");
@@ -1301,17 +1467,143 @@
           "Metadados não buscados: o ajuste \u201csó no Wi-Fi\u201d está ligado e a conexão " +
           "parece ser de celular (ou está sem internet). Confira os dados do arquivo na mão.");
       }
+      // Revisão das seções fora da história: recomendada por padrão
+      // (>=85% pula, 60–84% ouve), tudo visível e trocável antes
+      // de salvar. "Ouvir tudo" desliga os pulos.
+      var escolhasSecoes = {};
+      (parsed.capitulos || []).forEach(function (c, i) {
+        if (c.secao && !c.secao.protegido && c.secao.confianca >= 60 && Secoes) {
+          escolhasSecoes[String(i)] = Secoes.escolhaPadraoRecomendada(c.secao);
+        }
+      });
       importacao = { parsed: parsed, candidatos: candidatos, escolhido: -1, arquivo: file.name,
         arquivoFile: file, sha256: sha256,
+        modoSecoes: "recomendada", escolhasSecoes: escolhasSecoes,
         capaPreview: null, urlsRevogar: [] };
       renderConfirmarImportacao($("#conteudo"));
     } catch (e) {
       importacao = null;
       // Erro específico chega à tela (DRM, PDF escaneado, senha etc.).
       avisar(e && e.message ? e.message
-        : "Não consegui ler esse arquivo. Confira se é um EPUB/PDF/TXT/MD/HTML válido e tente de novo.");
+        : "Não consegui ler esse arquivo. Confira se é um EPUB/PDF/TXT/MD/HTML válido e tente de novo.", "warning");
       toast("Falha ao importar o arquivo.");
     }
+  }
+  /* Revisão de importação das seções fora da história: ouvir tudo
+     ou recomendada, com a escolha de cada seção visível/trocável.
+     Nada é apagado; seção pulada continua navegável no livro. */
+  function escolhaImportacao(i) {
+    if (!importacao) return "ouvir";
+    if (importacao.modoSecoes === "tudo") return "ouvir";
+    return importacao.escolhasSecoes[String(i)] || "ouvir";
+  }
+  function seloSecaoImportacao(c, i) {
+    var secao = c && c.secao;
+    if (!secao) return "";
+    if (secao.protegido) {
+      return secao.categoria === "historia" ? ""
+        : '<span class="selo-secao">' + icone("info") +
+          esc(secao.rotulo + " · sempre reproduzido") + "</span>";
+    }
+    if (secao.confianca < 60) return "";
+    var pula = escolhaImportacao(i) === "pular";
+    return '<span class="selo-secao' + (pula ? " pulada" : "") + '">' +
+      icone(pula ? "skip_next" : "info") +
+      esc(secao.rotulo + " · " + secao.confianca + "% de confiança · " +
+        (pula ? "será pulado na leitura"
+          : secao.acao === "perguntar" ? "confira: por padrão, será ouvido"
+          : "será ouvido")) + "</span>";
+  }
+  function htmlRevisaoSecoes() {
+    var p = importacao.parsed;
+    var relevantes = (p.capitulos || []).map(function (c, i) {
+      return { c: c, i: i };
+    }).filter(function (x) {
+      return x.c.secao && !x.c.secao.protegido && x.c.secao.confianca >= 60;
+    });
+    if (!relevantes.length) {
+      return '<p class="sub">Nenhuma seção fora da história identificada ' +
+        "(créditos, sumário, prefácio…): a narração ouve tudo, na ordem.</p>";
+    }
+    var puladas = relevantes.filter(function (x) {
+      return escolhaImportacao(x.i) === "pular";
+    }).length;
+    var modo = importacao.modoSecoes;
+    return '<p class="sub"><b>Seções fora da história:</b> identifiquei ' +
+      relevantes.length + (relevantes.length === 1 ? " seção" : " seções") +
+      " (créditos, sumário, dedicatória, prefácio, notas, apêndice…). " +
+      (modo === "tudo"
+        ? "Você escolheu ouvir tudo."
+        : puladas + (puladas === 1 ? " será pulada" : " serão puladas") +
+          " na leitura recomendada, sempre com aviso e com “ouvir mesmo assim”.") +
+      " Nada é apagado e prólogo/epílogo sempre reproduzem. " +
+      "Confira cada uma na lista abaixo.</p>" +
+      '<div class="acoes-linha secoes-modo" role="group" ' +
+      'aria-label="Como tratar as seções fora da história">' +
+      '<button type="button" class="btn ' +
+      (modo === "recomendada" ? "btn-primario" : "btn-tonal") +
+      '" data-imp-modo="recomendada" aria-pressed="' +
+      (modo === "recomendada") + '">Recomendada</button>' +
+      '<button type="button" class="btn ' +
+      (modo === "tudo" ? "btn-primario" : "btn-tonal") +
+      '" data-imp-modo="tudo" aria-pressed="' +
+      (modo === "tudo") + '">Ouvir tudo</button></div>' +
+      '<div class="revisao-secoes">' + relevantes.map(function (x) {
+        var pula = escolhaImportacao(x.i) === "pular";
+        return '<div class="revisao-secao"><span class="info"><b>' +
+          esc(x.c.titulo || "Capítulo " + (x.i + 1)) + "</b>" +
+          seloSecaoImportacao(x.c, x.i) +
+          (x.c.secao.motivos && x.c.secao.motivos.length
+            ? '<span class="motivos">' +
+              esc(x.c.secao.motivos.join("; ")) + "</span>" : "") +
+          '</span><button type="button" class="btn ' +
+          (pula ? "btn-tonal" : "btn-texto") +
+          '" data-imp-secao="' + x.i + '" aria-pressed="' + pula + '">' +
+          (pula ? icone("skip_next") + " Pular na leitura"
+                : icone("play_arrow") + " Ouvir") + "</button></div>";
+      }).join("") + "</div>";
+  }
+  function ligarRevisaoSecoes(main) {
+    // Re-renderizar a revisão não pode apagar o que a pessoa já
+    // editou nos campos de capa/dados.
+    function renderPreservando() {
+      var valores = {};
+      ["imp-titulo", "imp-autor", "imp-serie", "imp-numero", "imp-editora",
+       "imp-ano", "imp-isbn", "imp-status", "imp-colecao", "imp-sinopse"]
+        .forEach(function (id) {
+          var el = $("#" + id, main);
+          if (el) valores[id] = el.value;
+        });
+      renderConfirmarImportacao(main);
+      Object.keys(valores).forEach(function (id) {
+        var el = $("#" + id, main);
+        if (el) el.value = valores[id];
+      });
+    }
+    $$("[data-imp-modo]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        importacao.modoSecoes = b.dataset.impModo;
+        if (importacao.modoSecoes === "recomendada") {
+          // Volta aos padrões recomendados (>=85 pula, 60–84 ouve).
+          (importacao.parsed.capitulos || []).forEach(function (c, i) {
+            if (c.secao && !c.secao.protegido && c.secao.confianca >= 60 && Secoes) {
+              importacao.escolhasSecoes[String(i)] =
+                Secoes.escolhaPadraoRecomendada(c.secao);
+            }
+          });
+        }
+        renderPreservando();
+      });
+    });
+    $$("[data-imp-secao]", main).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var i = b.dataset.impSecao;
+        importacao.modoSecoes = "recomendada";
+        importacao.escolhasSecoes[i] =
+          escolhaImportacao(Number(i)) === "pular" ? "ouvir" : "pular";
+        renderPreservando();
+      });
+    });
   }
   function renderConfirmarImportacao(main) {
     var p = importacao.parsed, cands = importacao.candidatos || [];
@@ -1351,11 +1643,13 @@
       esc(p.sinopse || "") + "</textarea></label></section>" +
 
       '<section class="cartao"><h2>' + icone("playlist_play") + " Prévia dos capítulos</h2>" +
-      '<p class="sub">' + (p.capitulos || []).length + " capítulos · " + totalFrases + " frases · ≈ " +
+      '<p class="sub">' + (p.capitulos || []).length + ((p.capitulos || []).length === 1 ? " capítulo" : " capítulos") + " · " + totalFrases + (totalFrases === 1 ? " frase" : " frases") + " · ≈ " +
       fmtDuracao(totalFrases * 0.07) + " de narração.</p>" +
+      '<div id="imp-secoes">' + htmlRevisaoSecoes() + "</div>" +
       '<div class="previa-capitulos">' + (p.capitulos || []).map(function (c, i) {
         return '<div class="capitulo-item"><span class="num">' + (i + 1) + '</span><span class="info"><b>' +
-          esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + " frases</span></span></div>";
+          esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" + ((c.frases || []).length) + (((c.frases || []).length) === 1 ? " frase" : " frases") + "</span>" +
+          seloSecaoImportacao(c, i) + "</span></div>";
       }).join("") + "</div>" +
       '<div class="acoes-linha" style="margin-top:18px; justify-content:flex-end">' +
       '<button type="button" class="btn btn-texto" id="imp-cancelar">Cancelar</button>' +
@@ -1380,6 +1674,8 @@
         mostrarPreviaCapaCandidato(c);
       });
     });
+    ligarRadiogroupSetas($(".candidatos", main));
+    ligarRevisaoSecoes(main);
     $("#imp-cancelar").addEventListener("click", function () {
       limparImportacao(); navegar("biblioteca");
     });
@@ -1464,6 +1760,10 @@
         duracaoMinutos: Math.round(totalFrases * 0.07),
         duracaoEstimadaMs: Math.round(totalFrases * 4200),
         capituloAtual: 0, fraseAtual: 0,
+        modoSecoes: importacao.modoSecoes || "recomendada",
+        secoesEscolhas: importacao.modoSecoes === "tudo"
+          ? {} : (importacao.escolhasSecoes || {}),
+        pontoLeitura: { capitulo: 0, frase: 0, atualizadoEm: Date.now() },
         adicionadoEm: Date.now(), ultimoPlay: null
       };
       await DB.putBook(livro); // preenche livro.id (automático)
@@ -1526,7 +1826,8 @@
   }
   async function renderVozes(main) {
     main.innerHTML =
-      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>14 vozes para ouvir e comparar: ' +
+      '<div class="cabecalho-pagina"><h1>Vozes</h1><p>' +
+      (CatalogoVozes ? CatalogoVozes.CATALOGO.length : 14) + " vozes para ouvir e comparar: " +
       "use o filtro para achar a sua, ouça a amostra de cada uma e favorite as que mais gostar.</p></div>" +
       '<p class="aviso">' + icone("shield") +
       "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
@@ -1609,6 +1910,8 @@
         vozesCache = null;
         aplicarConsentimentoVoz(chave);
         renderVozes(main);
+        var novoInterruptor = $('[data-setting-switch="' + chave + '"]', main);
+        if (novoInterruptor) novoInterruptor.focus();
       });
     });
     $$("[data-setting-slider]", main).forEach(function (r) {
@@ -1632,7 +1935,8 @@
         var partes = [];
         if (Player && Player.espacoAudioCache) {
           var audio = await Player.espacoAudioCache();
-          partes.push("Áudios pré-gerados: " + audio.itens + " trechos, " +
+          partes.push("Áudios pré-gerados: " + audio.itens +
+            (audio.itens === 1 ? " trecho, " : " trechos, ") +
             fmtMB(audio.bytes) + ".");
         }
         if (navigator.storage && navigator.storage.estimate) {
@@ -1652,8 +1956,15 @@
       }
       mostrarEspaco();
       if (btnLimpar) btnLimpar.addEventListener("click", async function () {
-        if (!window.confirm("Apagar todos os áudios pré-gerados deste aparelho? " +
-            "Livros e vozes baixadas ficam.")) return;
+        var escolhaLimpar = await dialogoEscolha(
+          "<h2>Apagar os áudios pré-gerados?</h2>" +
+          "<p>Todos os áudios pré-gerados deste aparelho serão apagados. " +
+          "Livros e vozes baixadas ficam.</p>" +
+          '<div class="acoes"><button type="button" class="btn btn-texto" id="limpar-audio-nao">Cancelar</button>' +
+          '<button type="button" class="btn btn-perigo" id="limpar-audio-sim">' +
+          icone("delete") + " Apagar áudios</button></div>",
+          [["#limpar-audio-sim", "sim"], ["#limpar-audio-nao", "nao"]]);
+        if (escolhaLimpar !== "sim") return;
         var limpou = Player && Player.limparAudioCache
           ? await Player.limparAudioCache() : false;
         toast(limpou ? "Áudios pré-gerados apagados."
@@ -1778,13 +2089,20 @@
   function pararAmostras() {
     amostraPedido++; // cancela amostra sob demanda ainda carregando
     if (amostraNeuralAudio) { amostraNeuralAudio.pause(); amostraNeuralAudio = null; }
-    if (amostraNeuralBtn && amostraNeuralBtn.isConnected)
-      amostraNeuralBtn.innerHTML = icone("play_arrow") + " Ouvir amostra";
+    if (amostraNeuralBtn && amostraNeuralBtn.isConnected) {
+      amostraNeuralBtn.innerHTML = amostraNeuralBtn._rotuloOriginal ||
+        (icone("play_arrow") + " Ouvir amostra");
+      if (amostraNeuralBtn._ariaOriginal)
+        amostraNeuralBtn.setAttribute("aria-label", amostraNeuralBtn._ariaOriginal);
+    }
     amostraNeuralBtn = null;
     if (amostraPreviaAudio) { amostraPreviaAudio.pause(); amostraPreviaAudio = null; }
-    if (amostraPreviaBtn && amostraPreviaBtn.isConnected)
+    if (amostraPreviaBtn && amostraPreviaBtn.isConnected) {
       amostraPreviaBtn.innerHTML = amostraPreviaBtn._rotuloOriginal ||
         (icone("play_arrow") + " Ouvir amostra");
+      if (amostraPreviaBtn._ariaOriginal)
+        amostraPreviaBtn.setAttribute("aria-label", amostraPreviaBtn._ariaOriginal);
+    }
     amostraPreviaBtn = null;
   }
   /* Catálogo narra neste aparelho? Se sim, as vozes do navegador
@@ -1827,9 +2145,18 @@
       if (id === "todas") settings.filtroVozes.filtros = [];
       else if (atuais.indexOf(id) >= 0)
         settings.filtroVozes.filtros = atuais.filter(function (c) { return c !== id; });
-      else settings.filtroVozes.filtros = atuais.concat(id);
+      else {
+        // Genero e tipo sao dimensoes exclusivas: femininas+masculinas
+        // (ou leves+expressivas) nunca casa com voz nenhuma.
+        var irmaos = { femininas: "masculinas", masculinas: "femininas",
+          leves: "expressivas", expressivas: "leves" };
+        settings.filtroVozes.filtros = atuais
+          .filter(function (c) { return c !== irmaos[id]; }).concat(id);
+      }
       salvarFiltroVozes();
       atualizarCatalogo(main);
+      var novoChip = $('[data-filtro-voz="' + id + '"]', main);
+      if (novoChip) novoChip.focus();
     });
   }
   async function renderCatalogoVozes(main) {
@@ -1992,8 +2319,9 @@
     }).join("");
     var visiveis = CatalogoVozes.filtrar(CatalogoVozes.CATALOGO, estado);
     if (resumo) resumo.textContent = visiveis.length === CatalogoVozes.CATALOGO.length
-      ? CatalogoVozes.CATALOGO.length + " vozes no catálogo"
-      : "Mostrando " + visiveis.length + " de " + CatalogoVozes.CATALOGO.length + " vozes";
+      ? CatalogoVozes.CATALOGO.length + (CatalogoVozes.CATALOGO.length === 1 ? " voz no catálogo" : " vozes no catálogo")
+      : "Mostrando " + visiveis.length + " de " + CatalogoVozes.CATALOGO.length +
+        (CatalogoVozes.CATALOGO.length === 1 ? " voz" : " vozes");
     if (!visiveis.length) {
       lista.innerHTML = '<div class="vazio">' + icone("search") +
         "<h2>Nenhuma voz com esse filtro</h2>" +
@@ -2021,6 +2349,8 @@
         salvarSettings();
         toast(era ? "Removida das favoritas." : "Voz favoritada.");
         atualizarCatalogo(main);
+        var novoFav = $('[data-favoritar-voz="' + id + '"]', main);
+        if (novoFav) novoFav.focus();
       });
     });
     $$("[data-neural-baixar]", lista).forEach(function (b) {
@@ -2190,7 +2520,10 @@
     return audioAmostra;
   }
   async function amostraPrevia(btn) {
-    if (!btn._rotuloOriginal) btn._rotuloOriginal = btn.innerHTML;
+    if (!btn._rotuloOriginal) {
+      btn._rotuloOriginal = btn.innerHTML;
+      btn._ariaOriginal = btn.getAttribute("aria-label") || "";
+    }
     if (amostraPreviaBtn === btn && btn.isConnected) {
       pararAmostras(); return;
     }
@@ -2243,10 +2576,14 @@
     audio.src = blobUrl;
     amostraPreviaAudio = audio;
     btn.innerHTML = icone("pause") + " Pausar amostra";
+    btn.setAttribute("aria-label", "Pausar amostra");
     function encerrar() {
       URL.revokeObjectURL(blobUrl);
       if (amostraPreviaAudio === audio) { amostraPreviaAudio = null; amostraPreviaBtn = null; }
-      if (btn.isConnected) btn.innerHTML = btn._rotuloOriginal;
+      if (btn.isConnected) {
+        btn.innerHTML = btn._rotuloOriginal;
+        if (btn._ariaOriginal) btn.setAttribute("aria-label", btn._ariaOriginal);
+      }
     }
     audio.onended = encerrar;
     audio.onerror = function () {
@@ -2420,6 +2757,10 @@
     if (Player && Player.state && Player.state.tocando) Player.pause();
     if (window.speechSynthesis) speechSynthesis.cancel();
     var textoOriginal = btn.innerHTML;
+    if (!btn._rotuloOriginal) {
+      btn._rotuloOriginal = textoOriginal;
+      btn._ariaOriginal = btn.getAttribute("aria-label") || "";
+    }
     btn.disabled = true;
     btn.textContent = "Preparando a voz…";
     try {
@@ -2439,11 +2780,15 @@
       amostraNeuralAudio.onended = function () {
         URL.revokeObjectURL(url);
         if (amostraNeuralBtn === btn) { amostraNeuralAudio = null; amostraNeuralBtn = null; }
-        if (btn.isConnected) btn.innerHTML = textoOriginal;
+        if (btn.isConnected) {
+          btn.innerHTML = textoOriginal;
+          if (btn._ariaOriginal) btn.setAttribute("aria-label", btn._ariaOriginal);
+        }
       };
       if (Player && Player.state && Player.state.tocando) Player.pause();
       btn.disabled = false;
       btn.innerHTML = icone("pause") + " Parar amostra";
+      btn.setAttribute("aria-label", "Parar amostra");
       await amostraNeuralAudio.play();
     } catch (e) {
       if (pedido !== amostraPedido) {
@@ -2557,7 +2902,7 @@ return html;
     var cfg = Drive ? Drive.config() : {};
     var html =
       '<p class="sub">Para quem quiser: guarde no seu Google Drive uma cópia de ' +
-      "<b>só o arquivo do livro</b> (EPUB/PDF original), na pasta que você escolher. " +
+      "<b>só o arquivo do livro</b> (o arquivo original importado), na pasta que você escolher. " +
       "Estatísticas, marcadores, progresso, áudio e texto extraído <b>não</b> vão para o Drive — " +
       "estatísticas ficam na conta/site.</p>";
     if (!Drive || !Drive.ativo()) return "";
@@ -3359,8 +3704,8 @@ return html;
 
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
-        "Importe EPUB/PDF, confirme capa e dados antes de salvar e ouça com a voz do navegador " +
-        "ou com as vozes neurais no aparelho. A conta registra as estatísticas; " +
+        "Importe EPUB, PDF, TXT, MD ou HTML, confirme capa e dados antes de salvar e ouça com as vozes " +
+        "neurais no aparelho ou com a voz do navegador. A conta registra as estatísticas; " +
         "backup no Drive é opcional e salva só o livro.</p>" +
         '<p class="sub">Ao importar, só título, autor ou ISBN são usados na busca automática ' +
         "de capa e dados do livro — e você confirma tudo antes de salvar.</p>" +
@@ -3433,13 +3778,24 @@ return html;
       toast("Backup exportado.");
     } catch (e) { toast("Não consegui exportar o backup."); }
   }
-  function importarBackup(file) {
-    if (file && file.size > 100 * 1024 * 1024) {
+  async function importarBackup(file) {
+    if (!file) return;
+    if (file.size > 100 * 1024 * 1024) {
       toast("Arquivo de backup grande demais (limite de 100 MB).");
       return;
     }
+    // Valida antes de pedir confirmacao: arquivo que nao e backup
+    // avisa na hora, sem dialogo de "importar?" para depois falhar.
+    var json = null;
+    try { json = JSON.parse(await file.text()); } catch (e) { json = null; }
+    if (!json || !Array.isArray(json.livros)) {
+      toast("Arquivo de backup inválido.");
+      return;
+    }
     abrirDialogo("<h2>Importar backup?</h2>" +
-      "<p>Os livros do arquivo serão <b>adicionados</b> à biblioteca — importar o mesmo backup " +
+      "<p>" + (json.livros.length === 1 ? "1 livro do arquivo será <b>adicionado</b>"
+        : json.livros.length + " livros do arquivo serão <b>adicionados</b>") +
+      " à biblioteca — importar o mesmo backup " +
       "de novo duplica os livros. Os ajustes do backup são restaurados (a conta atual é mantida) " +
       "e as estatísticas mesclam pelo maior valor de cada dia.</p>" +
       "<p>O arquivo de backup contém o texto completo dos livros, sem criptografia. " +
@@ -3450,9 +3806,6 @@ return html;
     $("#dlg-importar-backup").addEventListener("click", async function () {
       fecharDialogo();
       try {
-        var texto = await file.text();
-        var json = texto;
-        try { json = JSON.parse(texto); } catch (e) { /* data.js pode aceitar string */ }
         var qtd = await DB.importJson(json);
         carregarSettings(); aplicarSettings(); atualizarAvatar();
         vozesCache = null;
@@ -3514,17 +3867,54 @@ return html;
     var base = "Preparando a voz…" + (seg >= 3 ? " " + seg + "s" : "");
     return st.erro ? st.erro + " " + base : base;
   }
+  /* Seção duvidosa (60–84%, ou >=85% em livro sem revisão): a
+     narração pausa e pergunta, mostrando categoria/confiança e o
+     porquê. A resposta fica gravada neste livro; Esc/fechar ouve
+     sem gravar (na dúvida, reproduz). */
+  function perguntarSecao(info) {
+    var l = livroTocando();
+    var sugerirPular = info.confianca >= 85;
+    return dialogoEscolha(
+      "<h2>" + (sugerirPular ? "Pular esta seção?" : "Ouvir esta seção?") + "</h2>" +
+      "<p>Cheguei em <b>“" + esc(info.titulo) + "”</b>, que parece ser " +
+      esc(info.rotulo.toLowerCase()) + " (" + info.confianca +
+      "% de confiança)" +
+      (info.motivos && info.motivos.length
+        ? ": " + esc(info.motivos.join("; ")) : "") + ".</p>" +
+      "<p>" + (sugerirPular
+        ? "Na leitura recomendada, isso é pulado — mas nada é apagado e dá para ouvir depois na lista de capítulos."
+        : "Não tenho certeza suficiente para pular sem perguntar.") +
+      " Vou lembrar a sua escolha neste livro" +
+      (l ? " (“" + esc(l.titulo || "livro") + "”)" : "") + ".</p>" +
+      '<div class="acoes">' +
+      '<button type="button" class="btn ' +
+      (sugerirPular ? "btn-tonal" : "btn-primario") +
+      '" id="secao-ouvir">' + icone("play_arrow") + " Ouvir</button>" +
+      '<button type="button" class="btn ' +
+      (sugerirPular ? "btn-primario" : "btn-tonal") +
+      '" id="secao-pular">' + icone("skip_next") + " Pular</button></div>",
+      [["#secao-ouvir", "ouvir"], ["#secao-pular", "pular"]]);
+  }
   async function tocarLivro(livro, capitulo, frase) {
     if (!Player) { toast("Player indisponível neste navegador."); return; }
     if (Player.unlock) Player.unlock(); // dentro do gesto do toque
     var pos = posicaoLivro(livro);
     var cap = capitulo != null ? capitulo : (settings.retomarAoAbrir === false ? 0 : pos.capitulo);
     var fra = frase != null ? frase : (settings.retomarAoAbrir === false ? 0 : pos.frase);
-    if (statusLivro(livro) !== "concluido") livro.status = "OUVINDO";
-    livro.ultimoPlay = Date.now();
-    DB.putBook(livro).catch(function () {}); // play não espera o banco
+    // So marca "ouvindo" quando a narracao comeca de verdade:
+    // play que falha (voz nao baixada) nao joga o livro para
+    // "Continuar ouvindo".
+    function marcarOuvindo() {
+      if (statusLivro(livro) !== "concluido") livro.status = "OUVINDO";
+      livro.ultimoPlay = Date.now();
+      DB.putBook(livro).catch(function () {});
+    }
     capitulosPlayer = null;
-    var tocando = Player.play(livro, cap, fra);
+    // Capítulo/frase passados por quem chamou = toque explícito
+    // (lista de capítulos, marcador): ouve mesmo se for sumário.
+    // Sem posição, é retomada e a regra das seções vale.
+    var tocando = Player.play(livro, cap, fra,
+      { explicito: capitulo != null });
     // sonoPadrao = 0 desliga um timer anterior ao começar a ouvir.
     var sono = Number(settings.sonoPadrao);
     Player.setSleep(sono === 0 || !isFinite(sono) ? null : sono);
@@ -3535,11 +3925,12 @@ return html;
     // aplicada dentro do play(); setSpeed aqui só reiniciava a voz.
     if (tocando && tocando.then) {
       tocando.then(function (ok) {
-        if (ok) abrirPlayer();
+        if (ok) { marcarOuvindo(); abrirPlayer(); }
       }).catch(function (e) {
         toast(e && e.message ? e.message : "Não consegui começar a narração.");
       });
     } else {
+      marcarOuvindo();
       abrirPlayer();
     }
   }
@@ -3549,6 +3940,10 @@ return html;
     playerAberto = true;
     $("#player").hidden = false;
     document.body.style.overflow = "hidden";
+    // Player em tela cheia: o fundo sai da ordem de tabulacao e da
+    // arvore de acessibilidade enquanto ele esta aberto.
+    var appEl = $("#app");
+    if (appEl) appEl.inert = true;
     var fechar = $("#player-fechar");
     if (fechar) fechar.focus();
   }
@@ -3556,6 +3951,10 @@ return html;
     playerAberto = false;
     $("#player").hidden = true;
     document.body.style.overflow = "";
+    var appEl = $("#app");
+    if (appEl) appEl.inert = false;
+    var mini = $("#mini-abrir");
+    if (mini && !$("#mini-player").hidden) mini.focus();
   }
   function sincronizarDesfoquePlayer() {
     var slider = $("#player-desfoque");
@@ -3564,6 +3963,202 @@ return html;
   function livroTocando() {
     var st = estadoPlayer();
     return st.bookId != null ? livroPorId(st.bookId) : null;
+  }
+  function textoPontoSalvo(st) {
+    st = st || estadoPlayer();
+    var l = livroTocando();
+    var ponto = l && l.pontoLeitura;
+    var cap = ponto && String(l.id) === String(st.bookId)
+      ? ponto.capitulo : (st.capitulo || 0);
+    var fra = ponto && String(l.id) === String(st.bookId)
+      ? ponto.frase : (st.frase || 0);
+    return "Ponto salvo: capítulo " + (cap + 1) + " · frase " + (fra + 1);
+  }
+  /* Aviso de seção pulada: categoria/confiança na tela, com
+     "ouvir mesmo assim" e a lista de capítulos. Nunca silêncio. */
+  function htmlBannerSecaoPulada(st) {
+    var pulada = st && st.secaoPulada;
+    if (!pulada || pulada.em <= secaoPuladaDispensadaEm ||
+        pulada.indice === (st.capitulo || 0)) return "";
+    return '<div class="banner-secao" id="banner-secao" role="status">' +
+      icone("skip_next") +
+      "<span>Pulei <b>“" + esc(pulada.titulo) + "”</b> (" +
+      esc(pulada.rotulo) + " · " + pulada.confianca +
+      "% de confiança). Nada foi apagado.</span>" +
+      '<button type="button" class="btn btn-tonal" id="banner-secao-ouvir">' +
+      icone("play_arrow") + " Ouvir mesmo assim</button>" +
+      '<button type="button" class="btn btn-texto" id="banner-secao-lista">' +
+      "Ver capítulos</button>" +
+      '<button type="button" class="btn-icone" id="banner-secao-fechar" ' +
+      'aria-label="Fechar aviso de seção pulada">' + icone("close") +
+      "</button></div>";
+  }
+  function ligarBannerSecaoPulada(raiz) {
+    var ouvir = $("#banner-secao-ouvir", raiz);
+    if (ouvir) ouvir.addEventListener("click", async function () {
+      var st = estadoPlayer(), l = livroTocando();
+      if (!l || !st.secaoPulada) return;
+      var indice = st.secaoPulada.indice;
+      secaoPuladaDispensadaEm = st.secaoPulada.em;
+      await definirEscolhaSecao(l, indice, "ouvir");
+      tocarLivro(l, indice, 0);
+    });
+    var lista = $("#banner-secao-lista", raiz);
+    if (lista) lista.addEventListener("click", menuCapitulosPlayer);
+    var fechar = $("#banner-secao-fechar", raiz);
+    if (fechar) fechar.addEventListener("click", function () {
+      var st = estadoPlayer();
+      if (st.secaoPulada) secaoPuladaDispensadaEm = st.secaoPulada.em;
+      var banner = $("#banner-secao", raiz);
+      if (banner) banner.remove();
+    });
+  }
+  /* Lista de capítulos do player: inclui as seções puladas
+     (sumário pulado continua navegável), com categoria/confiança,
+     estado e troca pular/ouvir lembrada neste livro. */
+  async function menuCapitulosPlayer() {
+    var st = estadoPlayer(), l = livroTocando();
+    if (!l) return;
+    if (!capitulosPlayer && DB) {
+      try { capitulosPlayer = (await DB.getChapters(l.id)) || []; }
+      catch (e) { capitulosPlayer = []; }
+    }
+    var capitulos = capitulosPlayer || [];
+    abrirDialogo(
+      "<h2>Capítulos</h2>" +
+      '<p>Toque para ouvir a partir do capítulo — inclusive seção ' +
+      "pulada. A escolha pular/ouvir fica lembrada neste livro.</p>" +
+      '<div class="lista-capitulos-player">' +
+      capitulos.map(function (c, i) {
+        var info = infoSecaoCapitulo(l, capitulos, i);
+        var alternar = info && !info.protegido && info.confianca >= 60
+          ? '<button type="button" class="btn btn-texto btn-secao" ' +
+            'data-player-secao-alternar="' + i + '">' +
+            (info.decisao === "pular" ? "Não pular" : "Pular na leitura") +
+            "</button>"
+          : "";
+        return '<div class="capitulo-linha"><button type="button" ' +
+          'class="capitulo-item' + (i === (st.capitulo || 0) ? " atual" : "") +
+          '" data-player-capitulo="' + i + '"><span class="num">' + (i + 1) +
+          '</span><span class="info"><b>' +
+          esc(c.titulo || "Capítulo " + (i + 1)) + "</b><span>" +
+          ((c.frases || []).length) +
+          (((c.frases || []).length) === 1 ? " frase" : " frases") +
+          "</span>" + seloSecaoHtml(info) + "</span>" +
+          icone("play_arrow") + "</button>" + alternar + "</div>";
+      }).join("") + "</div>" +
+      '<div class="acoes"><button type="button" class="btn btn-texto" ' +
+      "data-fechar>Fechar</button></div>", "dialogo-capitulos");
+    $$("[data-player-capitulo]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        fecharDialogo();
+        tocarLivro(l, Number(b.dataset.playerCapitulo), 0);
+      });
+    });
+    $$("[data-player-secao-alternar]").forEach(function (b) {
+      b.addEventListener("click", async function () {
+        var i = Number(b.dataset.playerSecaoAlternar);
+        var info = infoSecaoCapitulo(l, capitulos, i);
+        await definirEscolhaSecao(l, i,
+          info && info.decisao === "pular" ? "ouvir" : "pular");
+        menuCapitulosPlayer();
+      });
+    });
+    var atual = $(".lista-capitulos-player .capitulo-item.atual");
+    if (atual) atual.scrollIntoView({ block: "center" });
+  }
+  /* ---------- ler a partir daqui ----------
+     Toque na frase ouve dali; toque longo/clique direito abre o
+     menu; "Escolher ponto" marca a frase e confirma antes de
+     mover a leitura. A referência capítulo/frase fica gravada
+     (pontoLeitura) e o destaque acompanha a narração. */
+  function referenciaFrase(capitulo, frase) {
+    var cap = capitulosPlayer && capitulosPlayer[capitulo];
+    return "capítulo " + (capitulo + 1) +
+      (cap && cap.titulo ? " (“" + cap.titulo + "”)" : "") +
+      " · frase " + (frase + 1);
+  }
+  function trechoFrase(capitulo, frase) {
+    var cap = capitulosPlayer && capitulosPlayer[capitulo];
+    var texto = cap && cap.frases ? String(cap.frases[frase] || "") : "";
+    return texto.length > 140 ? texto.slice(0, 140).trim() + "…" : texto;
+  }
+  function lerAPartirDaqui(frase, tocarAgora) {
+    var st = estadoPlayer();
+    definirModoEscolherPonto(false);
+    Player.seekSentence(frase);
+    if (tocarAgora && !estadoPlayer().tocando) Player.toggle();
+    toast("Lendo a partir do " + referenciaFrase(st.capitulo || 0, frase) + ".");
+  }
+  function menuFrase(frase) {
+    var st = estadoPlayer();
+    var capitulo = st.capitulo || 0;
+    dialogoEscolha(
+      "<h2>Ler a partir daqui?</h2>" +
+      "<p><b>" + esc(referenciaFrase(capitulo, frase)) + "</b></p>" +
+      (trechoFrase(capitulo, frase)
+        ? '<p class="trecho-frase">“' + esc(trechoFrase(capitulo, frase)) + '”</p>'
+        : "") +
+      "<p>O ponto fica gravado neste livro (capítulo e frase) e o " +
+      "destaque acompanha a narração a partir daí.</p>" +
+      '<div class="acoes">' +
+      '<button type="button" class="btn btn-texto" id="frase-cancelar">Cancelar</button>' +
+      '<button type="button" class="btn btn-tonal" id="frase-marcar">' +
+      icone("bookmark_add") + " Só marcar o ponto</button>" +
+      '<button type="button" class="btn btn-primario" id="frase-ler">' +
+      icone("play_arrow") + " Ler a partir daqui</button></div>",
+      [["#frase-ler", "ler"], ["#frase-marcar", "marcar"],
+       ["#frase-cancelar", "cancelar"]]).then(function (escolha) {
+        if (escolha === "ler") lerAPartirDaqui(frase, true);
+        else if (escolha === "marcar") {
+          Player.seekSentence(frase);
+          toast("Ponto marcado: " + referenciaFrase(capitulo, frase) + ".");
+        }
+      });
+  }
+  function definirModoEscolherPonto(ativo) {
+    modoEscolherPonto = !!ativo;
+    if (!modoEscolherPonto) pontoEscolhido = null;
+    var btn = $("#btn-escolher-ponto");
+    if (btn) {
+      btn.classList.toggle("ativo", modoEscolherPonto);
+      btn.setAttribute("aria-pressed", String(modoEscolherPonto));
+    }
+    var dica = $("#acompanhar-dica");
+    if (dica) {
+      dica.textContent = modoEscolherPonto
+        ? "Escolha o ponto: toque na frase onde a leitura deve começar."
+        : "Toque numa frase para ouvir a partir dela. Toque longo (ou clique direito) abre “Ler a partir daqui”.";
+    }
+    $$("#acompanhar-texto .frase.escolhida").forEach(function (el) {
+      el.classList.remove("escolhida");
+    });
+    atualizarBarraEscolherPonto();
+  }
+  function atualizarBarraEscolherPonto() {
+    var barra = $("#escolher-ponto-bar");
+    if (!barra) return;
+    if (!modoEscolherPonto || !pontoEscolhido) {
+      barra.hidden = true;
+      barra.innerHTML = "";
+      return;
+    }
+    barra.hidden = false;
+    barra.innerHTML =
+      "<span><b>Ler a partir daqui?</b> " +
+      esc(referenciaFrase(pontoEscolhido.capitulo, pontoEscolhido.frase)) +
+      (trechoFrase(pontoEscolhido.capitulo, pontoEscolhido.frase)
+        ? " — “" + esc(trechoFrase(pontoEscolhido.capitulo, pontoEscolhido.frase)) + "”"
+        : "") + "</span>" +
+      '<button type="button" class="btn btn-primario" id="ponto-ler">' +
+      icone("play_arrow") + " Ler a partir daqui</button>" +
+      '<button type="button" class="btn btn-texto" id="ponto-cancelar">Cancelar</button>';
+    $("#ponto-ler", barra).addEventListener("click", function () {
+      if (pontoEscolhido) lerAPartirDaqui(pontoEscolhido.frase, true);
+    });
+    $("#ponto-cancelar", barra).addEventListener("click", function () {
+      definirModoEscolherPonto(false);
+    });
   }
   function renderPlayer() {
     var st = estadoPlayer(), l = livroTocando();
@@ -3590,6 +4185,7 @@ return html;
       '<div class="player-titulo"><h1>' + esc(titulo) + "</h1><p>" + esc(autor) + "</p></div>" +
       '<span class="player-capitulo">' + icone("menu_book") +
       esc(st.capituloTitulo || "Capítulo " + ((st.capitulo || 0) + 1)) + "</span>" +
+      htmlBannerSecaoPulada(st) +
       '<p class="player-status" id="player-status" role="status" aria-live="polite">' +
       esc(statusVozPlayer(st)) + "</p>" +
       '<div class="player-progresso"><input type="range" id="player-frase" min="0" max="' +
@@ -3612,7 +4208,7 @@ return html;
       '<button type="button" class="player-chip' + (sonoAtivo ? " ativo" : "") +
       '" id="player-sono" aria-label="Timer de sono' +
       (st.sonoFimCapitulo ? ", fim do capítulo"
-        : st.sonoRestanteMs ? ", " + Math.ceil(st.sonoRestanteMs / 60000) + " minutos restantes"
+        : st.sonoRestanteMs ? ", " + Math.ceil(st.sonoRestanteMs / 60000) + (Math.ceil(st.sonoRestanteMs / 60000) === 1 ? " minuto restante" : " minutos restantes")
         : ", desligado") + '">' +
       icone("bedtime") + " Sono" +
       (st.sonoFimCapitulo ? " · fim do capítulo"
@@ -3621,12 +4217,27 @@ return html;
       esc(nomeVozAtualPlayer()) + '">' + icone("graphic_eq") +
       '<span id="player-voz-nome">Voz · ' + esc(nomeVozAtualPlayer()) + "</span></button>" +
       '<button type="button" class="player-chip" id="player-marcar">' + icone("bookmark_add") + " Marcar</button>" +
+      '<button type="button" class="player-chip" id="player-capitulos">' +
+      icone("playlist_play") + " Capítulos</button>" +
       '<button type="button" class="player-chip" id="player-cap-ant" aria-label="Capítulo anterior">' +
       icone("skip_previous") + "</button>" +
       '<button type="button" class="player-chip" id="player-cap-prox" aria-label="Próximo capítulo">' +
       icone("skip_next") + "</button></div>" +
-      '<section class="acompanhar" aria-label="Acompanhar leitura"><div class="acompanhar-cabeca">' +
-      icone("menu_book") + " Acompanhar leitura</div>" +
+      '<section class="acompanhar" aria-label="Acompanhar leitura">' +
+      '<div class="acompanhar-cabeca">' + icone("menu_book") +
+      '<span class="acompanhar-titulo">Acompanhar leitura</span>' +
+      '<span class="ponto-salvo" id="ponto-salvo">' +
+      esc(textoPontoSalvo(st)) + "</span>" +
+      '<button type="button" class="player-chip chip-escolher-ponto' +
+      (modoEscolherPonto ? " ativo" : "") +
+      '" id="btn-escolher-ponto" aria-pressed="' + modoEscolherPonto + '">' +
+      icone("touch_app") + " Escolher ponto</button></div>" +
+      '<p class="acompanhar-dica" id="acompanhar-dica">' +
+      (modoEscolherPonto
+        ? "Escolha o ponto: toque na frase onde a leitura deve começar."
+        : "Toque numa frase para ouvir a partir dela. Toque longo (ou clique direito) abre “Ler a partir daqui”.") +
+      "</p>" +
+      '<div class="escolher-ponto-bar" id="escolher-ponto-bar" hidden></div>' +
       '<div class="acompanhar-texto" id="acompanhar-texto"><p>Carregando o texto do capítulo…</p></div></section>' +
       '<label class="desfoque-linha">' + icone("tune") + " Desfoque" +
       '<input type="range" id="player-desfoque" min="0" max="100" step="1" value="' + desfoqueValor +
@@ -3659,6 +4270,15 @@ return html;
     $("#player-voz").addEventListener("click", function () { menuVozesPlayer(); });
     $("#player-cap-ant").addEventListener("click", function () { trocarCapitulo(-1); });
     $("#player-cap-prox").addEventListener("click", function () { trocarCapitulo(1); });
+    $("#player-capitulos").addEventListener("click", menuCapitulosPlayer);
+    $("#btn-escolher-ponto").addEventListener("click", function () {
+      definirModoEscolherPonto(!modoEscolherPonto);
+    });
+    ligarBannerSecaoPulada(el);
+    if (pontoEscolhido && pontoEscolhido.capitulo !== (st.capitulo || 0)) {
+      pontoEscolhido = null; // capítulo mudou: seleção antiga não vale
+    }
+    atualizarBarraEscolherPonto();
     $("#player-desfoque").addEventListener("input", function (e) {
       definirSetting("desfoque", Number(e.target.value) / 100);
     });
@@ -3672,7 +4292,7 @@ return html;
     var st = estadoPlayer(), l = livroTocando();
     if (!l) return;
     var destino = Math.max(0, (st.capitulo || 0) + delta);
-    var p = Player.play(l, destino, 0);
+    var p = Player.play(l, destino, 0, { explicito: true });
     if (p && p.catch) p.catch(function () { toast("Não há capítulo nessa direção."); });
   }
   var janelaInicio = 0, janelaFim = 0, fraseDestacada = -1;
@@ -3701,24 +4321,91 @@ return html;
     fraseDestacada = atual;
     alvo.innerHTML = cap.frases.slice(janelaInicio, janelaFim).map(function (f, k) {
       var i = janelaInicio + k;
+      var escolhida = pontoEscolhido &&
+        pontoEscolhido.capitulo === (st.capitulo || 0) &&
+        pontoEscolhido.frase === i;
       return '<span class="frase' + (i === atual ? " atual" : "") +
+        (escolhida ? " escolhida" : "") +
         '" data-frase="' + i + '" tabindex="' + (i === atual ? "0" : "-1") + '"' +
         (i === atual ? ' aria-current="true"' : "") +
-        ' role="button" aria-label="Ouvir a partir da frase ' + (i + 1) + '">' +
+        ' role="button" aria-label="Ouvir a partir da frase ' + (i + 1) +
+        '. Toque longo abre Ler a partir daqui">' +
         esc(f) + "</span> ";
     }).join("");
     if (!alvo.dataset.delegado) {
       alvo.dataset.delegado = "1";
-      alvo.addEventListener("click", function (e) {
+      var suprimirClique = false;
+      var menuAbertoEm = 0;
+      function fraseDoEvento(e) {
         var el = e.target.closest("[data-frase]");
-        if (el) Player.seekSentence(Number(el.dataset.frase));
+        return el ? { el: el, frase: Number(el.dataset.frase) } : null;
+      }
+      function tocarFrase(frase, el) {
+        if (modoEscolherPonto) {
+          // Modo escolher ponto: marca e confirma antes de mover.
+          pontoEscolhido = {
+            capitulo: estadoPlayer().capitulo || 0, frase: frase
+          };
+          $$(".frase.escolhida", alvo).forEach(function (x) {
+            x.classList.remove("escolhida");
+          });
+          if (el) el.classList.add("escolhida");
+          atualizarBarraEscolherPonto();
+          return;
+        }
+        Player.seekSentence(frase);
+      }
+      alvo.addEventListener("click", function (e) {
+        if (suprimirClique) { suprimirClique = false; return; }
+        var alvoFrase = fraseDoEvento(e);
+        if (alvoFrase) tocarFrase(alvoFrase.frase, alvoFrase.el);
       });
       alvo.addEventListener("keydown", function (e) {
-        var el = e.target.closest("[data-frase]");
-        if (el && (e.key === "Enter" || e.key === " ")) {
+        var alvoFrase = fraseDoEvento(e);
+        if (!alvoFrase) return;
+        if (e.key === "Enter" && e.shiftKey) {
           e.preventDefault();
-          Player.seekSentence(Number(el.dataset.frase));
+          menuFrase(alvoFrase.frase);
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          tocarFrase(alvoFrase.frase, alvoFrase.el);
         }
+      });
+      // Toque longo (celular) e clique direito (desktop) abrem
+      // "Ler a partir daqui" sem mover a leitura antes da hora.
+      var pressTimer = null, pressX = 0, pressY = 0;
+      function cancelarPress() {
+        if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      }
+      alvo.addEventListener("pointerdown", function (e) {
+        var alvoFrase = fraseDoEvento(e);
+        if (!alvoFrase || (e.pointerType === "mouse" && e.button !== 0)) return;
+        pressX = e.clientX; pressY = e.clientY;
+        cancelarPress();
+        pressTimer = setTimeout(function () {
+          pressTimer = null;
+          suprimirClique = true;
+          menuAbertoEm = Date.now();
+          menuFrase(alvoFrase.frase);
+        }, 550);
+      });
+      alvo.addEventListener("pointermove", function (e) {
+        if (pressTimer &&
+            Math.hypot(e.clientX - pressX, e.clientY - pressY) > 12) {
+          cancelarPress(); // rolando o texto, não é toque longo
+        }
+      });
+      ["pointerup", "pointercancel", "pointerleave"].forEach(function (ev) {
+        alvo.addEventListener(ev, cancelarPress);
+      });
+      alvo.addEventListener("contextmenu", function (e) {
+        var alvoFrase = fraseDoEvento(e);
+        if (!alvoFrase) return;
+        e.preventDefault();
+        if (Date.now() - menuAbertoEm < 700) return; // já abriu no toque longo
+        suprimirClique = true;
+        menuAbertoEm = Date.now();
+        menuFrase(alvoFrase.frase);
       });
     }
     rolarParaFraseAtual(false);
@@ -3755,6 +4442,16 @@ return html;
     var capRotulo = $(".player-capitulo");
     if (capRotulo && st.capituloTitulo)
       capRotulo.innerHTML = icone("menu_book") + esc(st.capituloTitulo);
+    var pontoSalvo = $("#ponto-salvo");
+    if (pontoSalvo) pontoSalvo.textContent = textoPontoSalvo(st);
+    // Banner de seção pulada que surge durante o avanço natural
+    // (o render completo só acontece na troca de capítulo).
+    if (st.secaoPulada && st.secaoPulada.em > secaoPuladaDispensadaEm &&
+        st.secaoPulada.indice !== (st.capitulo || 0) &&
+        !$("#banner-secao") && capRotulo) {
+      capRotulo.insertAdjacentHTML("afterend", htmlBannerSecaoPulada(st));
+      ligarBannerSecaoPulada($("#player"));
+    }
     var vel = $("#player-velocidade");
     if (vel) vel.innerHTML = icone("speed") + String(Number(st.velocidade || 1)).replace(".", ",") + "×";
     var sono = $("#player-sono");
@@ -4303,12 +5000,16 @@ return html;
     });
   }
 
-  function ligarRadiogroupSetas() {
-    var grupo = $("#dialogo [role='radiogroup']");
+  function ligarRadiogroupSetas(grupo) {
+    grupo = grupo || $("#dialogo [role='radiogroup']");
     if (!grupo) return;
     var botoes = $$("[role='radio']", grupo);
+    var algumMarcado = botoes.some(function (b) {
+      return b.getAttribute("aria-checked") === "true";
+    });
     botoes.forEach(function (b, i) {
-      b.tabIndex = b.getAttribute("aria-checked") === "true" ? 0 : -1;
+      b.tabIndex = (b.getAttribute("aria-checked") === "true" ||
+        (!algumMarcado && i === 0)) ? 0 : -1;
       b.addEventListener("keydown", function (e) {
         var delta = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1
           : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
@@ -4629,7 +5330,7 @@ return html;
       }
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && playerAberto) fecharPlayer();
+      if (e.key === "Escape" && playerAberto && !$("#dialogo").open) fecharPlayer();
       var digitando = /INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName || "");
       var focoInterativo = document.activeElement &&
         document.activeElement.closest &&
@@ -4699,7 +5400,30 @@ return html;
     await recarregarLivros();
     if (Player && Player.init) Player.init({
       onState: aoMudarPlayer,
-      onError: function (msg) { toast(msg); }
+      onError: function (msg) { toast(msg); },
+      onPerguntarSecao: perguntarSecao,
+      onSecaoPulada: function (info) {
+        // Nunca silêncio, sem empilhar toast: junta os pulos de uma
+        // mesma sequência (créditos + sumário + prefácio) num aviso
+        // só. Com o player aberto, o banner dele já mostra a última
+        // seção pulada com "ouvir mesmo assim".
+        filaSecoesPuladas.push(info);
+        if (timerSecoesPuladas) clearTimeout(timerSecoesPuladas);
+        timerSecoesPuladas = setTimeout(function () {
+          timerSecoesPuladas = null;
+          var puladas = filaSecoesPuladas;
+          filaSecoesPuladas = [];
+          if (playerAberto || !puladas.length) return;
+          toast(puladas.length === 1
+            ? "Pulei “" + puladas[0].titulo + "” (" + puladas[0].rotulo +
+              " · " + puladas[0].confianca + "% de confiança). Está na " +
+              "lista de capítulos para ouvir mesmo assim."
+            : "Pulei " + puladas.map(function (p) {
+                return "“" + p.titulo + "”";
+              }).join(", ") + " (seções fora da história). Estão na " +
+              "lista de capítulos para ouvir mesmo assim.");
+        }, 700);
+      }
     });
     // Vozes podem chegar tarde (voiceschanged): limpa o cache e, se
     // a tela de Vozes estiver aberta e a lista mudou de verdade,

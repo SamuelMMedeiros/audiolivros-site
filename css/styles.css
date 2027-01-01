@@ -509,7 +509,7 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
 .login-abas{display:flex; background:var(--surface-2); border-radius:999px; padding:4px}
 .login-abas button{flex:1; padding:10px; border-radius:999px; font-weight:700;
   color:var(--on-surface-variant); min-height:var(--alvo)}
-.login-abas button[aria-selected="true"]{background:var(--primary);
+.login-abas button[aria-pressed="true"]{background:var(--primary);
   color:var(--on-primary); box-shadow:var(--sombra)}
 .voz-acoes{grid-column:1 / -1; display:grid; width:100%; min-width:0;
   grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));
@@ -650,4 +650,55 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
   .play-gigante{width:92px;height:92px}
   html[data-modo-carro="1"] .passo-btn{width:72px;height:72px}
   html[data-modo-carro="1"] .play-gigante{width:108px;height:108px}
+}
+
+/* ---------- seções fora da história + ler a partir daqui ----------
+   Mesmo visual: selos e barras usam as superfícies/primária do tema. */
+.selo-secao{display:inline-flex; align-items:center; gap:6px; margin-top:6px;
+  background:var(--surface-2); color:var(--on-surface-variant);
+  border-radius:999px; padding:4px 12px; font-size:.8rem; font-weight:600;
+  white-space:normal; text-align:left}
+.selo-secao .msr{font-size:16px; flex:none}
+.selo-secao.pulada{background:var(--secondary-container);
+  color:var(--on-secondary-container)}
+.capitulo-linha{display:flex; align-items:center; gap:6px}
+.capitulo-linha .capitulo-item{flex:1; min-width:0}
+.btn-secao{flex:none; min-height:var(--alvo); white-space:nowrap}
+.secoes-modo{margin:4px 0 14px}
+.revisao-secoes{display:flex; flex-direction:column; gap:10px; margin:6px 0 16px}
+.revisao-secao{display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  border:1px solid var(--outline-variant); border-radius:var(--raio-p);
+  padding:12px 14px}
+.revisao-secao .info{flex:1; min-width:min(260px,100%); display:flex;
+  flex-direction:column; align-items:flex-start; gap:2px}
+.revisao-secao .motivos{color:var(--on-surface-variant); font-size:.84rem}
+.lista-capitulos-player{max-height:min(56vh,520px); overflow:auto;
+  margin-top:10px; padding-right:4px}
+.dialogo-capitulos{width:min(560px,calc(100vw - 32px))}
+.banner-secao{display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  justify-content:center; width:100%; text-align:center;
+  background:rgba(12,10,32,.72); border:1px solid rgba(255,255,255,.28);
+  color:#fff; border-radius:var(--raio-g); padding:12px 16px; font-size:.94rem}
+.banner-secao .msr{flex:none}
+.banner-secao .btn-icone{color:#fff}
+.acompanhar-cabeca{flex-wrap:wrap}
+.acompanhar-titulo{flex:none}
+.ponto-salvo{color:rgba(255,255,255,.78); font-size:.84rem; font-weight:600}
+html[data-sepia="1"] .ponto-salvo{color:#6b5636}
+.chip-escolher-ponto{margin-left:auto; padding:7px 14px; font-size:.88rem}
+.acompanhar-dica{margin:0 0 10px; color:rgba(255,255,255,.78); font-size:.88rem}
+html[data-sepia="1"] .acompanhar-dica{color:#6b5636}
+.escolher-ponto-bar{display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  background:rgba(255,255,255,.1); border:1px solid rgba(255,255,255,.28);
+  border-radius:var(--raio-p); padding:10px 14px; margin-bottom:12px;
+  font-size:.92rem}
+.escolher-ponto-bar[hidden]{display:none}
+.frase{-webkit-touch-callout:none; touch-action:manipulation}
+.frase.escolhida{outline:3px solid var(--tertiary); outline-offset:1px}
+.trecho-frase{font-style:italic}
+@media (max-width:560px){
+  .capitulo-linha{align-items:stretch}
+  .btn-secao{white-space:normal; max-width:118px}
+  .chip-escolher-ponto{margin-left:0}
+  .banner-secao{justify-content:flex-start; text-align:left}
 }
