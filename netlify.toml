@@ -37,6 +37,14 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# PDF.js local (módulo .mjs): MIME de script explícito, pois o
+# site manda nosniff e import() recusa outro tipo.
+[[headers]]
+  for = "/js/vendor/*.mjs"
+  [headers.values]
+    Content-Type = "text/javascript; charset=utf-8"
+    Cache-Control = "public, max-age=31536000, immutable"
+
 [[headers]]
   for = "/sw.js"
   [headers.values]
@@ -103,13 +111,10 @@
   status = 404
   force = true
 
-# Padrão /*.md não casa no Netlify (lição 01/01): placeholder
-# nomeado casa qualquer .md na raiz; README explícito acima.
-[[redirects]]
-  from = "/:arquivo.md"
-  to = "/index.html"
-  status = 404
-  force = true
+# NUNCA usar placeholder "/:arquivo.md": no Netlify ele casa
+# qualquer arquivo da raiz com ponto (sw.js, manifest, ícones e
+# até index.html direto responderam 404 em 01/01/2027, quebrando
+# o PWA). .md de bastidor na raiz é só o README, bloqueado acima.
 
 # Asset que não existe é 404 de verdade (não HTML disfarçado, que
 # quebrava diagnóstico de cache/versão no celular).

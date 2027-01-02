@@ -194,7 +194,7 @@ body.sem-mini .conteudo{padding-bottom:56px}
   display:flex; flex-direction:column; gap:8px; transition:transform .4s var(--mola)}
 .card-livro:hover{transform:translateY(-5px)}
 .card-livro:active{transform:scale(.97)}
-.capa{position:relative; aspect-ratio:2/3; border-radius:var(--raio-m); overflow:hidden; background:var(--surface-3);
+.capa{display:block; position:relative; aspect-ratio:2/3; border-radius:var(--raio-m); overflow:hidden; background:var(--surface-3);
   box-shadow:var(--sombra); width:100%}
 .capa img{width:100%; height:100%; object-fit:cover}
 .capa-placeholder{position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
@@ -346,7 +346,7 @@ body.sem-mini .conteudo{padding-bottom:56px}
 .player-veu{position:fixed; inset:0; z-index:-1;
   background:linear-gradient(180deg,rgba(10,8,28,.52),rgba(10,8,28,.78) 62%,rgba(10,8,28,.92))}
 .player[data-sem-capa="1"] .player-fundo{background:linear-gradient(160deg,var(--primary),var(--secondary) 65%,#171233)}
-.player-conteudo{max-width:760px; margin:auto; padding:18px 22px 44px; display:flex; flex-direction:column;
+.player-conteudo{max-width:760px; margin:auto; padding:calc(18px + env(safe-area-inset-top)) 22px calc(44px + env(safe-area-inset-bottom)); display:flex; flex-direction:column;
   align-items:center; gap:16px; min-height:100dvh}
 .player-topo{width:100%; display:flex; align-items:center; gap:8px}
 .player-topo .rotulo{flex:1; text-align:center; font-weight:600; opacity:.9}
@@ -389,7 +389,7 @@ html[data-modo-carro="1"] .passo-btn{width:96px; height:96px}
   border-radius:var(--raio-g); padding:18px 20px}
 .acompanhar-cabeca{display:flex; align-items:center; gap:9px; font-weight:700; margin-bottom:10px}
 .acompanhar-cabeca .msr{font-size:21px}
-.acompanhar-texto{max-height:264px; overflow-y:auto; font-family:var(--fonte-leitura);
+.acompanhar-texto{position:relative; max-height:264px; overflow-y:auto; overscroll-behavior:contain; font-family:var(--fonte-leitura);
   font-size:calc(1.14rem*var(--escala-leitura,1)); line-height:1.75; padding-right:6px}
 html[data-fonte-leitura="sans"] .acompanhar-texto{font-family:var(--fonte)}
 html[data-sepia="1"] .acompanhar{background:#f3e7cf; color:#43351f; border-color:#d9c69c}
@@ -431,8 +431,8 @@ html[data-tema="escuro"] .toast{background:#ece9fb; color:#17142b}
   html[data-cards="grande"]{--card-largura:176px}
   .topbar .nav-topo,.topbar .btn-primario{display:none}
   .topbar-inner{padding:8px 16px}
-  .conteudo{padding:20px 16px calc(var(--mini-altura) + var(--nav-altura) + 56px)}
-  body.sem-mini .conteudo{padding-bottom:calc(var(--nav-altura) + 44px)}
+  .conteudo{padding:20px 16px calc(var(--mini-altura) + var(--nav-altura) + 56px + env(safe-area-inset-bottom))}
+  body.sem-mini .conteudo{padding-bottom:calc(var(--nav-altura) + 44px + env(safe-area-inset-bottom))}
   .nav-inferior{display:flex; position:fixed; left:0; right:0; bottom:0; z-index:65;
     background:color-mix(in srgb,var(--surface) 92%,transparent); backdrop-filter:blur(16px);
     border-top:1px solid var(--outline-variant); padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
@@ -447,7 +447,7 @@ html[data-tema="escuro"] .toast{background:#ece9fb; color:#17142b}
   .fab-importar{display:inline-flex; align-items:center; gap:8px; position:fixed; z-index:66;
     left:50%; transform:translateX(-50%); bottom:calc(var(--nav-altura) - 22px + env(safe-area-inset-bottom));
     background:linear-gradient(120deg,var(--primary),var(--secondary)); color:var(--on-primary); font-weight:700;
-    padding:13px 26px; border-radius:999px; box-shadow:var(--sombra-alta); min-height:52px;
+    padding:12px 18px; border-radius:999px; font-size:.95rem; box-shadow:var(--sombra-alta); min-height:52px;
     transition:transform .35s var(--mola)}
   .fab-importar:active{transform:translateX(-50%) scale(.93)}
   .mini-player{bottom:calc(var(--nav-altura) + 40px + env(safe-area-inset-bottom)); width:calc(100% - 20px);
@@ -464,6 +464,9 @@ html[data-tema="escuro"] .toast{background:#ece9fb; color:#17142b}
   /* setinhas visíveis também no celular, com o próximo card cortado
      na borda (peek) indicando que dá para rolar */
   .setas{display:flex}
+  .player-capa{width:min(168px,44vw); margin-top:0}
+  .player-conteudo{gap:9px; padding-inline:16px}
+  .player-titulo h1{font-size:1.45rem}
 }
 @media (min-width:761px) and (max-width:1100px){
   :root{--card-largura:190px}
@@ -514,6 +517,7 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
 .voz-acoes .btn{width:100%; min-width:0; min-height:48px; padding-inline:10px; gap:6px; font-size:.94rem;
   white-space:normal; overflow-wrap:normal; text-align:center}
 .voz-acoes .selo-futuro{align-self:center; justify-self:start}
+.voz-acoes .btn-baixar-compacto{width:auto; justify-self:start; padding-inline:16px; white-space:nowrap}
 .progresso{display:block; height:10px; border-radius:999px; background:var(--surface-3);
   overflow:hidden; width:100%}
 .progresso i{display:block; height:100%; border-radius:999px;
@@ -611,7 +615,7 @@ html.sem-animacoes .card-livro:focus-visible .play-flutuante{transform:none}
 
 /* ---------- lista de vozes dentro do player ---------- */
 .dialogo-vozes{width:min(680px,calc(100vw - 24px));
-  max-height:calc(100dvh - 24px); overflow-y:auto; padding:20px;
+  max-height:calc(100dvh - 24px - env(safe-area-inset-bottom)); overflow-y:auto; padding:20px 20px calc(20px + env(safe-area-inset-bottom));
   overscroll-behavior:contain}
 .vozes-player-cabeca{position:sticky; top:-20px; z-index:2; display:flex;
   align-items:flex-start; gap:14px; margin:-20px -20px 16px; padding:20px 20px 14px;

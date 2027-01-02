@@ -2179,8 +2179,9 @@
         : '<button type="button" class="btn btn-tonal" data-neural-previa="' + esc(voz.id) +
           '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
-          '<button type="button" class="btn btn-primario" data-neural-baixar="' + esc(voz.id) + '">' +
-          icone("download") + " Baixar voz (" + piper.primeiraVezMB + " MB)</button>" +
+          '<button type="button" class="btn btn-primario btn-baixar-compacto" data-neural-baixar="' + esc(voz.id) +
+          '" aria-label="Baixar a voz ' + esc(voz.nome) + ' (' + piper.primeiraVezMB + ' MB)">' +
+          icone("download") + " " + piper.primeiraVezMB + " MB</button>" +
           '<span class="voz-ativa-linha"><span>' +
           (emUso ? "Ativa — falta baixar" : "Usar esta voz") + "</span>" +
           '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
@@ -2215,8 +2216,9 @@
         acoes = '<button type="button" class="btn btn-tonal" data-amostra-nova="' +
           esc(voz.amostra) + '" aria-label="Ouvir amostra de ' + esc(voz.nome) + '">' +
           icone("play_arrow") + " Ouvir amostra</button>" +
-          '<button type="button" class="btn btn-primario" data-kokoro-baixar="' + esc(voz.id) + '">' +
-          icone("download") + " Baixar e usar (" + kokoro.primeiraVezMB + " MB)</button>" +
+          '<button type="button" class="btn btn-primario btn-baixar-compacto" data-kokoro-baixar="' + esc(voz.id) +
+          '" aria-label="Baixar e usar a voz ' + esc(voz.nome) + ' (' + kokoro.primeiraVezMB + ' MB)">' +
+          icone("download") + " " + kokoro.primeiraVezMB + " MB</button>" +
           '<span class="voz-ativa-linha"><span>' +
           (emUso ? "Ativa — falta baixar" : "Usar esta voz") + "</span>" +
           '<button type="button" class="interruptor" role="switch" aria-checked="' + emUso +
@@ -5024,8 +5026,10 @@ return html;
   function rolarParaFraseAtual(suave) {
     var alvo = $("#acompanhar-texto"), atual = $(".frase.atual", alvo || document);
     if (!alvo || !atual) return;
+    var caixa = alvo.getBoundingClientRect(), frase = atual.getBoundingClientRect();
     alvo.scrollTo({
-      top: atual.offsetTop - alvo.clientHeight / 2 + atual.clientHeight,
+      top: alvo.scrollTop + (frase.top - caixa.top) -
+        alvo.clientHeight / 2 + frase.height / 2,
       behavior: suave && !settings.reduzirAnimacoes && settings.animacoes !== false ? "smooth" : "auto"
     });
   }
@@ -5327,9 +5331,10 @@ return html;
               '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '"', voz.nome);
         acao = piper.baixada
           ? botaoSelecionar(voz.id, voz.nome, true)
-          : '<button type="button" class="btn btn-primario" data-player-baixar-voz="' +
-            esc(voz.id) + '">' + icone("download") + " Baixar e usar (" +
-            piper.primeiraVezMB + " MB)</button>";
+          : '<button type="button" class="btn btn-primario btn-baixar-compacto" data-player-baixar-voz="' +
+            esc(voz.id) + '" aria-label="Baixar e usar a voz ' + esc(voz.nome) + ' (' +
+            piper.primeiraVezMB + ' MB)">' + icone("download") + " " +
+            piper.primeiraVezMB + " MB</button>";
       } else if (voz.motor === "piper") {
         detalhe += " O motor desta voz não carregou neste navegador agora.";
         amostra = botaoAmostra('data-neural-previa="' + esc(voz.id) +
@@ -5349,9 +5354,10 @@ return html;
           detalhe += " Um download só (" + kokoro.primeiraVezMB + " MB, prefira o Wi-Fi) " +
             "libera ela, as vozes leves e as expressivas.";
           amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) + '"', voz.nome);
-          acao = '<button type="button" class="btn btn-primario" data-player-baixar-kokoro="' +
-            esc(voz.id) + '">' + icone("download") + " Baixar e usar (" +
-            kokoro.primeiraVezMB + " MB)</button>";
+          acao = '<button type="button" class="btn btn-primario btn-baixar-compacto" data-player-baixar-kokoro="' +
+            esc(voz.id) + '" aria-label="Baixar e usar a voz ' + esc(voz.nome) + ' (' +
+            kokoro.primeiraVezMB + ' MB)">' + icone("download") + " " +
+            kokoro.primeiraVezMB + " MB</button>";
         } else {
           detalhe += " Este navegador não guarda o motor do catálogo; " +
             "use o Chrome/Edge atualizados.";

@@ -841,12 +841,12 @@
   }
 
   /* ================================================================== *
-   * PDF — PDF.js oficial da Mozilla, versão pinada via CDN.
-   * Só o código da biblioteca vem da rede; o PDF nunca sai do navegador.
+   * PDF — PDF.js oficial da Mozilla 4.10.38 (Apache-2.0), cópia
+   * local versionada em js/vendor/ (CDN fora do ar derrubava a
+   * importação de PDF). O PDF nunca sai do navegador.
    * ================================================================== */
-  var PDFJS_VERSION = '4.10.38';
-  var PDFJS_URL = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/build/pdf.min.mjs';
-  var PDFJS_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/build/pdf.worker.min.mjs';
+  var PDFJS_URL = new URL('js/vendor/pdf.min.mjs?v=1', document.baseURI).href;
+  var PDFJS_WORKER = new URL('js/vendor/pdf.worker.min.mjs?v=1', document.baseURI).href;
   var PAGES_PER_CHAPTER = 15;        // igual ao app Android
   var MIN_USEFUL_CHARS_PER_PAGE = 40;
   var ISBN_SEARCH_PAGES = 10;
@@ -859,8 +859,8 @@
         return pdfjs;
       }).catch(function () {
         pdfjsPromise = null;
-        throw new Error('Não consegui carregar o leitor de PDF (CDN). ' +
-          'Confira a internet e tente de novo; EPUB funciona sem internet.');
+        throw new Error('Não consegui carregar o leitor de PDF. ' +
+          'Recarregue a página e tente de novo; EPUB funciona sem internet.');
       });
     }
     return pdfjsPromise;
