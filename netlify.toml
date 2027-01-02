@@ -97,7 +97,25 @@
 # Voz neural aposentada (01/01/2027): arquivos antigos do repo não
 # são servidos nem baixados; a narração é speechSynthesis.
 [[redirects]]
-  from = "/js/tts-*.js"
+  from = "/js/tts-piper.js"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/js/tts-kokoro.js"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/js/tts-worker.js"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/js/tts-kokoro-worker.js"
   to = "/index.html"
   status = 404
   force = true
@@ -109,7 +127,13 @@
   force = true
 
 [[redirects]]
-  from = "/js/amostras-*.js"
+  from = "/js/amostras-novas.js"
+  to = "/index.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/js/amostras-vozes.js"
   to = "/index.html"
   status = 404
   force = true
