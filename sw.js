@@ -1,19 +1,16 @@
 /* Audiolivros — service worker mínimo e seguro.
-   Só guarda o shell same-origin. NUNCA intercepta cross-origin
-   (fontes, jsDelivr, Hugging Face, Supabase) e NUNCA apaga cache
-   do motor das vozes, áudio gerado, OPFS ou IndexedDB.
-   A versão anterior apagou motor+fontes ao trocar motor-v1->v2:
-   voz "baixada" ficou sem motor e ícone sumiu no aparelho. */
-const CACHE = "audiolivros-shell-v31";
+   Só guarda o shell same-origin (sem voz neural: 01/01/2027 só
+   speechSynthesis do navegador). NUNCA intercepta cross-origin
+   e NUNCA apaga OPFS ou IndexedDB. */
+const CACHE = "audiolivros-shell-v32";
 /* PNG 192/512 fora do precache: ainda não estão no repo
    (snapshot só texto) e 404 aqui derruba a instalação inteira. */
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg",
   "./css/styles.css?v=25", "./js/icones.js?v=1", "./js/config-conta.js?v=12",
-  "./js/data.js?v=22", "./js/secoes.js?v=1", "./js/importer.js?v=15",
-  "./js/tts-piper.js?v=24", "./js/tts-kokoro.js?v=15", "./js/player.js?v=37",
-  "./js/conta.js?v=14", "./js/drive.js?v=14", "./js/catalogo-vozes.js?v=18",
-  "./js/pwa.js?v=4", "./js/app.js?v=39",
-  "./js/tts-worker.js?v=22", "./js/tts-kokoro-worker.js?v=12",
+  "./js/data.js?v=23", "./js/secoes.js?v=1", "./js/importer.js?v=16",
+  "./js/player.js?v=38",
+  "./js/conta.js?v=14", "./js/drive.js?v=14",
+  "./js/pwa.js?v=4", "./js/app.js?v=40",
   "./js/vendor/pdf.min.mjs?v=1", "./js/vendor/pdf.worker.min.mjs?v=1"];
 const SHELL_URLS = new Set(SHELL.map((p) => new URL(p, self.location.href).href));
 

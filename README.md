@@ -2,8 +2,9 @@
 
 Biblioteca pessoal e privada de audiolivros, completa e igual ao app Android:
 importar EPUB/PDF/TXT/MD/HTML, busca automática de metadados com confirmação
-antes de salvar (sempre), ouvir com a voz do navegador ou com o catálogo de 14 vozes com filtro
-(leves offline Piper/Kokoro e expressivas geradas em lote), prateleiras, busca com filtros,
+antes de salvar (sempre), ouvir só com a voz do navegador (speechSynthesis
+pt-BR, decisão de 01/01/2027: sem voz neural, sem download de modelo e sem
+preparar áudio), prateleiras, busca com filtros,
 marcadores com nota, leitura acompanhada com destaque por frase
 (toque/toque longo numa frase ou "Escolher ponto" para ler a partir
 dali, com o ponto capítulo/frase gravado no livro), seções fora da
@@ -258,3 +259,21 @@ texto do livro fica na conta dele durante a geração.
   narrado sai do aparelho só com o consentimento ligado.
 - Pendente: teste no aparelho (POCO) de Kokoro/Piper reais,
   offline, autoplay, Media Session e download/apagar vozes.
+
+
+## Voz do navegador e metadados (01/01/2027)
+
+Decisão de Samuel: esquece outras vozes na web. A lista de Vozes mostra só
+`speechSynthesis` em português; a padrão é a melhor pt-BR do aparelho
+(Google/Microsoft natural quando existe, com permissão de voz online do
+navegador ligada/desligável em Vozes). Ritmo/tom padrão naturais (1,00),
+frases curtas com pausa por pontuação, acompanhar leitura mantido.
+Scripts neurais antigos não carregam, não estão no precache e respondem
+404 no Netlify; a função `tts-rapido` responde 410. Escolha neural salva
+migra para a padrão do navegador sem erro.
+
+Metadados: título nunca é nome técnico (`scan-…`, `import-…`, hash/uuid).
+Embutido primeiro (OPF do EPUB, metadados do PDF, capa/autor do arquivo);
+nome do arquivo limpo é o fallback (inclusive "Autor - Título"); online
+só aparece como candidato forte (ISBN igual ou título quase igual com
+autor compatível). Não há varredura/importação em lote na web.

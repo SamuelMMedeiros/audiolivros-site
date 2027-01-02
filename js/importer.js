@@ -1242,9 +1242,55 @@
    * ================================================================== */
   var MAX_FILE_BYTES = 200 * 1024 * 1024;
 
+  /* Metadados (01/01/2027): título nunca é nome técnico.
+     Embutido primeiro (OPF/PDF); se o embutido for técnico
+     (scan-…, import-…, hash, uuid, "untitled"), descarta e usa o
+     nome do arquivo limpo; se o arquivo também for técnico, fica
+     "Sem título" para a pessoa nomear — nunca scan-/import-. */
+  function tituloTecnico(t) {
+    var v = String(t || '').trim();
+    if (!v || v.length < 2) return true;
+    if (/^(sem t[ií]tulo|untitled|unknown|desconhecido|document|documento|livro|book|ebook|arquivo|file)$/i.test(v)) return true;
+    if (/\.(epub|pdf|txt|md|markdown|html?)$/i.test(v)) return true;
+    if (/^(scan|import|download|img|image|doc|file|arquivo|livro|book|ebook|temp|tmp|copy|copia|c[oó]pia)[-_ ]?\d/i.test(v)) return true;
+    if (/^(scan|import)[-_]/i.test(v)) return true;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return true;
+    if (/^[0-9a-f]{16,}$/i.test(v.replace(/[-_ ]/g, ''))) return true;
+    if (/^\d{6,}$/.test(v.replace(/[-_ ]/g, ''))) return true;
+    if (!/[A-Za-zÀ-ÿ]{2,}/.test(v)) return true;
+    return false;
+  }
+  function tituloDoArquivo(nome) {
+    var v = String(nome || '')
+      .replace(/\.(epub|pdf|txt|md|markdown|html?)$/i, '')
+      .replace(/\[[^\]]*\]|\([^)]*(?:epub|pdf|scan|import|download)[^)]*\)/gi, ' ')
+      .replace(/^(scan|import|download)[-_ ]+\d+[-_ ]*/i, '')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[-–—\s]+|[-–—\s]+$/g, '');
+    if (tituloTecnico(v)) return '';
+    /* "Autor - Título" comum em arquivo: separa só com autor
+       curto e título de verdade depois do hífen. */
+    var m = v.match(/^([A-Za-zÀ-ÿ.' ]{3,40}?)\s+-\s+(.{3,})$/);
+    if (m && m[1].trim().split(' ').length <= 4 && !tituloTecnico(m[2])) {
+      return { titulo: m[2].trim(), autor: m[1].trim() };
+    }
+    return { titulo: v, autor: '' };
+  }
+  function autorLimpo(a) {
+    var v = String(a || '').replace(/\s+/g, ' ').trim();
+    if (/^(unknown|desconhecido|autor desconhecido|anonymous|an[oô]nimo|sem autor)$/i.test(v)) return '';
+    if (tituloTecnico(v)) return '';
+    return v;
+  }
+
   var Importer = {
     // ParsedBook {titulo,autor,isbn,sinopse,serie,numeroSerie,editora,ano,
     //             paginas,formato,capaBlob,capitulos:[{titulo,frases}],avisos[]}
+    tituloTecnico: tituloTecnico,
+    tituloDoArquivo: tituloDoArquivo,
+    autorLimpo: autorLimpo,
     parseFile: function (file) {
       if (!file) return Promise.reject(new Error('Nenhum arquivo escolhido.'));
       if (file.size > MAX_FILE_BYTES) {
@@ -1267,12 +1313,17 @@
         return Promise.reject(new Error('Formato não suportado. Envie um EPUB, PDF, TXT, MD ou HTML.'));
       }
       return job.then(function (book) {
-        if (!book.titulo || book.titulo === 'Sem título') {
-          var fromName = (file.name || '')
-            .replace(/\.(epub|pdf|txt|md|markdown|html?)$/i, '')
-            .replace(/[_-]+/g, ' ')
-            .trim();
-          if (fromName) book.titulo = fromName;
+        book.autor = autorLimpo(book.autor);
+        if (tituloTecnico(book.titulo)) {
+          var doArquivo = tituloDoArquivo(file.name || '');
+          book.titulo = doArquivo.titulo || 'Sem título';
+          if (!book.autor && doArquivo.autor) book.autor = doArquivo.autor;
+          if (book.titulo === 'Sem título') {
+            book.avisos = (book.avisos || []).concat(
+              ['Não achei um título de verdade no arquivo; nomeie antes de salvar.']);
+          }
+        } else {
+          book.titulo = String(book.titulo).replace(/\s+/g, ' ').trim();
         }
         return book;
       });
@@ -1551,8 +1602,8 @@
     // transitório) = lista menor agora, sem envenenar o cache.
     candidates: function (titulo, autor, isbn) {
       var cleanIsbn = normalizeIsbn(isbn || '');
-      var cleanTitle = String(titulo || '').trim();
-      var cleanAuthor = String(autor || '').trim();
+      var cleanTitle = tituloTecnico(titulo) ? '' : String(titulo || '').trim();
+      var cleanAuthor = autorLimpo(autor);
       if (!cleanIsbn && !cleanTitle) return Promise.resolve([]);
 
       var jobs = [];
@@ -1584,7 +1635,20 @@
         });
         unique.forEach(function (cand) {
           cand.score = scoreCandidate(cand, cleanTitle, cleanAuthor, cleanIsbn);
+          /* Online só entra como candidato FORTE: ISBN igual, ou
+             título quase igual (e autor compatível quando há
+             autor). Candidato fraco não aparece para não trocar
+             capa/autor do arquivo por livro errado. */
+          var isbnIgual = cleanIsbn && cand.isbn &&
+            normalizeIsbn(cand.isbn) === cleanIsbn;
+          var tituloForte = cleanTitle &&
+            tokenOverlap(cleanTitle, cand.titulo) >= 0.8 &&
+            tokenOverlap(cand.titulo, cleanTitle) >= 0.6;
+          var autorOk = !cleanAuthor || !cand.autor ||
+            tokenOverlap(cleanAuthor, cand.autor) >= 0.5;
+          cand.forte = !!(isbnIgual || (tituloForte && autorOk));
         });
+        unique = unique.filter(function (cand) { return cand.forte; });
         unique.sort(function (a, b) { return b.score - a.score; });
         return unique;
       }).catch(function () { return []; });

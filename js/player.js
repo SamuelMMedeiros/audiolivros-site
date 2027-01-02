@@ -10,6 +10,11 @@
  *     ruim em português cansa mais que a voz do sistema;
  *   - a voz do navegador começa na hora, offline depois de carregada a
  *     página, e não custa nada.
+ * DECISÃO 01/01/2027 (Samuel): esquece outras vozes — na web só
+ * speechSynthesis pt-BR do navegador, sem download de modelo,
+ * sem motor neural e sem preparar áudio. Código neural antigo
+ * abaixo fica inalcançável (neuralVoiceId() sempre vazio e os
+ * scripts dele nem carregam) até uma limpeza maior.
  * ATUALIZAÇÃO 30/12/2026: Kokoro pt-BR no aparelho (Dora Clara é a
  * voz padrão; Alex, Contador Grave e misturas no mesmo download),
  * motor direto ONNX + fonemização pt-BR. Piper segue como opção.
@@ -120,19 +125,37 @@
   // frente e nome em ordem alfabética; sem duplicar a mesma voz.
   function portugueseVoices() {
     var seen = {};
-    return browserVoices().filter(isPortuguese).filter(function (v) {
+    var todas = browserVoices().filter(isPortuguese);
+    /* Lista só pt-BR quando o navegador oferece pt-BR; sem
+       nenhuma, pt de outro país aparece declarado pelo idioma. */
+    if (todas.some(isBrazilian)) todas = todas.filter(isBrazilian);
+    return todas.filter(function (v) {
       var key = (v.voiceURI || v.name || '') + '|' + normalizedLang(v);
       if (seen[key]) return false;
       seen[key] = true;
       return true;
     }).sort(function (a, b) {
       return (isBrazilian(b) - isBrazilian(a)) ||
-        ((b.localService === true) - (a.localService === true)) ||
-        (!!b.default - !!a.default) ||
+        (voiceQualityScore(b) - voiceQualityScore(a)) ||
         friendlyVoiceName(a).localeCompare(friendlyVoiceName(b), 'pt-BR');
     });
   }
 
+  /* Melhor pt-BR do navegador: Natural/Neural do nome, Google e
+     Microsoft na frente; local ganha de online comum, mas não da
+     natural. É só ordem de preferência — consentimento online
+     continua em voiceUsable(). */
+  function voiceQualityScore(voice) {
+    var name = String(voice.name || '');
+    var score = 0;
+    if (/natural|neural/i.test(name)) score += 40;
+    if (/^google\b/i.test(name)) score += 30;
+    if (/^microsoft\b/i.test(name)) score += 28;
+    if (/francisca|antonio|antônio|maria|daniel/i.test(name)) score += 6;
+    if (voice.localService === true) score += 10;
+    if (voice.default) score += 4;
+    return score;
+  }
   function onlineAllowed() {
     return !!settings().vozOnlinePermitida;
   }
@@ -167,16 +190,17 @@
       // Voz escolhida é online sem consentimento (ou sumiu): cai para a
       // local em português, nunca usa a remota em silêncio.
     }
-    // Padrão: pt-BR local marcada como default, senão primeira pt-BR
-    // utilizável, senão pt utilizável. Sem cair para outra língua mudo.
-    return pt.filter(function (v) { return v.default && /pt[-_]BR/i.test(v.lang); })[0] ||
-      pt.filter(function (v) { return v.localService && /pt[-_]BR/i.test(v.lang); })[0] ||
-      pt.filter(function (v) { return /pt[-_]BR/i.test(v.lang); })[0] ||
-      pt[0] || null;
+    // Padrão: melhor pt-BR utilizável (Google/Microsoft natural
+    // quando existir), senão pt utilizável. Nunca outra língua.
+    var ordenadas = pt.slice().sort(function (a, b) {
+      return (isBrazilian(b) - isBrazilian(a)) ||
+        (voiceQualityScore(b) - voiceQualityScore(a));
+    });
+    return ordenadas[0] || null;
   }
 
   var Voices = {
-    // Vozes pt do navegador e neurais do aparelho.
+    // Só vozes pt do navegador (speechSynthesis).
     list: function () {
       var pt = portugueseVoices();
       // A entrada "padrão" é rotulada pela voz que findVoice realmente
@@ -200,17 +224,6 @@
                 'ao fornecedor da voz (permitido por você).')
           : noVoiceMessage()
       }];
-      VOZES_ONLINE_RAPIDAS.forEach(function (v) {
-        list.push({
-          id: v.id, nome: v.nome, idioma: 'pt-BR', genero: v.genero,
-          padrao: false, local: false, online: true,
-          disponivel: onlineRapidoPermitido(), tipo: 'online-rapida',
-          baixada: onlineRapidoPermitido(),
-          motivo: onlineRapidoPermitido()
-            ? 'Online rápida — o texto da frase é processado no servidor e o áudio fica em cache neste aparelho.'
-            : 'Online rápida desligada: ligue “Processamento rápido online” só se concordar em enviar o texto narrado ao servidor.'
-        });
-      });
       pt.forEach(function (v) {
         var local = v.localService === true;
         list.push({
@@ -229,44 +242,6 @@
               : 'Online — desligada: pode enviar o texto narrado ao fornecedor da voz. ' +
                 'Ative "Permitir voz online" só se concordar.'
         });
-      });
-      if (A.PiperVoices) {
-        A.PiperVoices.list().forEach(function (v) {
-          list.push({
-            id: v.id, nome: v.nome, idioma: 'pt-BR', padrao: false,
-            local: true, online: false, disponivel: true, tipo: 'neural',
-            baixada: v.baixada, tamanhoMB: v.tamanhoMB,
-            primeiraVezMB: v.primeiraVezMB, licenca: v.licenca,
-            motivo: v.baixada
-              ? 'Neural, no aparelho — o texto não sai daqui.'
-              : 'Neural, no aparelho — baixar ' + v.primeiraVezMB +
-                ' MB uma vez (Wi-Fi recomendado) para usar.'
-          });
-        });
-      }
-      if (A.KokoroVoices) {
-        A.KokoroVoices.list().forEach(function (v) {
-          list.push({
-            id: v.id, nome: v.nome, idioma: 'pt-BR', padrao: v.id === 'kokoro:dora',
-            local: true, online: false, disponivel: v.disponivel, tipo: 'neural',
-            motor: 'kokoro', baixada: v.baixada, tamanhoMB: v.tamanhoMB,
-            primeiraVezMB: v.primeiraVezMB, licenca: v.licenca,
-            motivo: v.baixada
-              ? 'No aparelho — o texto não sai daqui.'
-              : 'Baixe uma vez (' + v.primeiraVezMB +
-                ' MB, Wi-Fi recomendado) para ela narrar neste aparelho.'
-          });
-        });
-      }
-      list.push({
-        id: VOICE_CREATED_ID, nome: 'Voz criada', idioma: 'pt-BR',
-        padrao: false, disponivel: false, tipo: 'futura',
-        motivo: 'Recurso futuro: uma voz personalizada para narrar seus livros.'
-      });
-      list.push({
-        id: VOICE_CLONED_ID, nome: 'Minha voz', idioma: 'pt-BR',
-        padrao: false, disponivel: false, tipo: 'futura',
-        motivo: 'Recurso futuro: narrar com a sua própria voz, gravada e autorizada por você.'
       });
       return list;
     },
@@ -376,11 +351,8 @@
       return true;
     },
     noVoiceMessage: noVoiceMessage,
-    isOnlineRapida: isOnlineRapida,
-    onlineRapidoPermitido: onlineRapidoPermitido,
-    amostraOnline: function (id) {
-      return sintetizarOnlineRapida(id, SAMPLE_TEXT, 1, { prioridade: 2, origem: 'amostra' });
-    },
+    isOnlineRapida: function () { return false; },
+    onlineRapidoPermitido: function () { return false; },
   };
 
   function clamp(value, min, max) {
@@ -956,13 +928,17 @@
   }
 
   function atualizarVozEstado() {
-    state.vozEscolhidaId = book || state.bookId ? vozEscolhidaId() : (settings().vozPadrao || 'kokoro:dora');
+    state.vozEscolhidaId = vozEscolhidaId();
     var efetiva = neuralVoiceId();
     if (!efetiva && webspeechAtual) efetiva = webspeechAtual.vozId || '';
     state.vozEfetivaId = efetiva || state.vozEscolhidaId;
-    state.vozEfetivaNome = nomeVozCatalogo(state.vozEfetivaId);
+    var vozEfetiva = browserVoices().filter(function (v) {
+      return (v.voiceURI || v.name) === state.vozEfetivaId;
+    })[0] || findVoice(state.vozEfetivaId);
+    state.vozEfetivaNome = vozEfetiva ? friendlyVoiceName(vozEfetiva)
+      : 'Voz do navegador';
     state.vozFallbackMotivo = state.vozEfetivaId !== state.vozEscolhidaId
-      ? (fallbackMotivo || 'outra voz baixada assumiu a narração') : '';
+      ? (fallbackMotivo || '') : '';
     var ch = currentChapter();
     if (ch) {
       var totalChars = ch.frases.reduce(function (x, f) { return x + f.length; }, 0);
@@ -1265,8 +1241,12 @@
     // escolher na tela de Vozes/player vale na hora, sem o livro
     // ressuscitar a voz anterior (ex.: Faber sobre a Dora padrão).
     // Só recurso futuro sem motor volta para a Dora; expressiva narra.
-    var id = s.vozPadrao || (book && book.vozId) || 'kokoro:dora';
-    return isExpressiveId(id) ? 'kokoro:dora' : id;
+    var id = s.vozPadrao || (book && book.vozId) || VOICE_DEFAULT_ID;
+    // Voz neural/online salva em livro ou ajuste antigo: aposenta
+    // em silêncio para a padrão do navegador, sem erro de motor.
+    if (/^(kokoro|piper|qwen|vox|online):/.test(String(id)) ||
+        isExpressiveId(id)) return VOICE_DEFAULT_ID;
+    return id;
   }
   // Motor real por trás do id: expressivas (qwen:/vox:) rodam no
   // mesmo Kokoro das kokoro:* — falhar uma é falhar o motor inteiro,
@@ -1372,136 +1352,9 @@
       state.erro = fallbackMotivo;
     }
   }
-  function prepararFallbackDownload() {
-    expirarFallbackTemporario();
-    var id = vozEscolhidaId();
-    falhaExpirada(id);
-    if (isOnlineRapida(id)) {
-      if (onlineRapidoPermitido() && !failedNeuralVoices[id] &&
-          Date.now() >= onlineBloqueadoAte) {
-        if (!fallbackTemporario) limparFallback();
-        return;
-      }
-      var locais = vozesCatalogoBaixadas();
-      if (locais.length && fallbackVoiceId !== locais[0]) {
-        definirFallback(locais[0], nomeVozCatalogo(id) +
-          (!onlineRapidoPermitido() ? ' está desligada; continuei com '
-            : Date.now() < onlineBloqueadoAte
-              ? ' atingiu o limite do servidor agora; continuei com '
-              : ' falhou agora; continuei com ') +
-          nomeVozCatalogo(locais[0]) + ', baixada neste aparelho.');
-      }
-      return;
-    }
-    var ehCatalogo = (A.KokoroVoices && A.KokoroVoices.isKokoro(id)) ||
-      (A.PiperVoices && A.PiperVoices.isNeural(id));
-    if (!ehCatalogo) { limparFallback(); return; }
-    if (vozCatalogoBaixada(id)) {
-      if (failedNeuralVoices[id] || failedNeuralMotors[motorKey(id)]) {
-        var outras = vozesCatalogoBaixadas();
-        if (outras.length && fallbackVoiceId !== outras[0]) {
-          definirFallback(outras[0], nomeVozCatalogo(id) +
-            ' não conseguiu narrar agora; continuei com ' +
-            nomeVozCatalogo(outras[0]) + '. Toco nela de novo no próximo play.');
-        }
-        return;
-      }
-      /* Som imediato SEM aposentar a escolhida: Kokoro frio (sessão
-         ainda não criada) pode levar dezenas de segundos. Se há
-         Piper baixada, ela começa já e o Kokoro aquece em fundo;
-         pronto, a próxima frase volta para a Dora/Marina. Tier
-         fraco NÃO entra aqui: aparelho fraco com Kokoro quente
-         narra com a voz escolhida, só com pedaço/pré-busca maiores. */
-      var kokoroFrio = motorKey(id) === 'kokoro' && A.KokoroVoices &&
-        A.KokoroVoices.isWarm && !A.KokoroVoices.isWarm() &&
-        !warmNeuralMotors.kokoro;
-      var piperPronta = vozesCatalogoBaixadas().filter(function (x) {
-        return motorKey(x) === 'piper';
-      })[0];
-      if (kokoroFrio && piperPronta) {
-        /* Prazo já estourou para esta escolhida: fallback declarado
-           segue narrando sem rearmar temporário/aquecimento/aviso. */
-        if (fallbackExpiradoPara === id && fallbackVoiceId === piperPronta) {
-          return;
-        }
-        if (!fallbackTemporario || fallbackVoiceId !== piperPronta) {
-          definirFallback(piperPronta, nomeVozCatalogo(id) +
-            ' está aquecendo neste aparelho; comecei já com ' +
-            nomeVozCatalogo(piperPronta) +
-            ' e volto para ela assim que estiver pronta.', true);
-          if (A.KokoroVoices.ensureVoice) {
-            var idAquecer = id;
-            /* Espera a Piper firmar o ritmo antes de disputar CPU
-               carregando 92 MB; prazo de 75s: se não aquecer,
-               declara e segue na Piper até o próximo play tentar
-               a escolhida de novo (nunca troca em silêncio). */
-            setTimeout(function () {
-              if (!fallbackTemporario) return;
-              var prazo = new Promise(function (_, reject) {
-                setTimeout(function () { reject(new Error('prazo')); }, 75000);
-              });
-              Promise.race([A.KokoroVoices.ensureVoice(idAquecer), prazo])
-                .then(function () { warmNeuralMotors.kokoro = true; })
-                .catch(function () {
-                  if (fallbackTemporario) {
-                    fallbackTemporario = false;
-                    fallbackAte = 0;
-                    fallbackExpiradoPara = idAquecer;
-                    fallbackMotivo = nomeVozCatalogo(idAquecer) +
-                      ' não aqueceu neste aparelho agora; segui com ' +
-                      nomeVozCatalogo(fallbackVoiceId) +
-                      ' e tento a escolhida de novo no próximo play.';
-                    state.erro = fallbackMotivo;
-                    emit();
-                  }
-                });
-            }, 4000);
-          }
-        }
-        return;
-      }
-      if (!fallbackTemporario) limparFallback();
-      return;
-    }
-    if (fallbackVoiceId && vozCatalogoBaixada(fallbackVoiceId) &&
-        !failedNeuralVoices[fallbackVoiceId]) return;
-    var baixadas = vozesCatalogoBaixadas();
-    if (!baixadas.length) return;
-    definirFallback(baixadas[0], nomeVozCatalogo(id) +
-      ' ainda não foi baixada neste aparelho; continuei com ' +
-      nomeVozCatalogo(baixadas[0]) +
-      ', que já está baixada. Baixe a escolhida em Vozes quando quiser.');
-  }
-  function catalogoSemDownload() {
-    var id = vozEscolhidaId();
-    if (isOnlineRapida(id) && !onlineRapidoPermitido() &&
-        !vozesCatalogoBaixadas().length) {
-      return 'O processamento rápido online está desligado. Ligue em Vozes ' +
-        'se concordar em enviar o texto narrado ao servidor, ou baixe uma voz local.';
-    }
-    if (vozesCatalogoBaixadas().length) return '';
-    if (A.KokoroVoices && A.KokoroVoices.isKokoro(id) &&
-        A.KokoroVoices.suportado() && !A.KokoroVoices.isDownloaded()) {
-      return 'A Dora e as vozes do catálogo ainda não foram baixadas neste ' +
-        'aparelho. Abra Vozes e baixe uma vez, de preferência no Wi-Fi.';
-    }
-    if (A.PiperVoices && A.PiperVoices.isNeural(id) &&
-        !A.PiperVoices.isDownloaded(id)) {
-      return 'A voz escolhida ainda não foi baixada neste aparelho. ' +
-        'Abra Vozes e baixe uma vez, de preferência no Wi-Fi.';
-    }
-    return '';
-  }
-  function neuralVoiceId() {
-    /* Autoplay recusado NÃO aposenta a voz neural: pausa honesta e
-       o próximo toque (gesto) retoma na mesma voz. */
-    if (fallbackVoiceId && vozCatalogoBaixada(fallbackVoiceId) &&
-        !failedNeuralVoices[fallbackVoiceId]) return fallbackVoiceId;
-    var id = vozEscolhidaId();
-    falhaExpirada(id);
-    if (failedNeuralVoices[id]) return '';
-    return vozCatalogoBaixada(id) ? id : '';
-  }
+  function prepararFallbackDownload() { limparFallback(); }
+  function catalogoSemDownload() { return ''; }
+  function neuralVoiceId() { return ''; } // só navegador (01/01/2027)
   /* Processamento online com fila e concorrência limitada (2 em
      voo), prioridade para o pedaço atual, timeout por tamanho,
      uma repetição com espera em falha transitória e respeito ao
@@ -2518,97 +2371,132 @@
       textoFalar = corte >= 0 ? text.slice(corte + 1) : text.slice(inicioChars);
       if (!textoFalar.trim()) textoFalar = text;
     }
-    var utterance = new SpeechSynthesisUtterance(textoFalar);
-    utterance.voice = voice;
-    utterance.lang = voice.lang;
-    utterance.rate = clamp(velocidadeTotal(), 0.25, 4);
-    utterance.pitch = clamp(Number(s.tomVoz) || 1, 0, 2);
-    utterance.volume = sleepVolume();
+    /* Frases curtas + pausa por pontuação (01/01/2027): quebra em
+       trechos de até ~180 caracteres nas vírgulas/ponto e vírgula/
+       dois-pontos/travessão e espera um respiro entre eles —
+       vírgula curta, ; e : média, fim de frase maior. É o que mais
+       aproxima a voz do navegador de uma leitura natural, e evita
+       o corte de utterance longa do Chrome. */
+    var trechos = [];
+    (function () {
+      var resto = textoFalar.trim();
+      while (resto.length > 180) {
+        var janela = resto.slice(0, 181);
+        var corte = Math.max(janela.lastIndexOf('. '), janela.lastIndexOf('! '),
+          janela.lastIndexOf('? '), janela.lastIndexOf('; '),
+          janela.lastIndexOf(': '), janela.lastIndexOf(', '),
+          janela.lastIndexOf(' — '), janela.lastIndexOf(' '));
+        if (corte < 60) corte = janela.lastIndexOf(' ');
+        if (corte <= 0) break;
+        trechos.push(resto.slice(0, corte + 1).trim());
+        resto = resto.slice(corte + 1).trim();
+      }
+      if (resto) trechos.push(resto);
+      if (!trechos.length) trechos.push(textoFalar);
+    })();
+    function pausaApos(trecho) {
+      if (/[.!?…]["'”’)]?$/.test(trecho)) return 320;
+      if (/[;:]["'”’)]?$/.test(trecho)) return 200;
+      if (/[,—–]["'”’)]?$/.test(trecho)) return 120;
+      return 60;
+    }
+    var rate = clamp(velocidadeTotal(), 0.25, 4);
     var startedAt = Date.now();
-    var comecou = false;
-    webspeechAtual = { inicio: startedAt, texto: text, rate: utterance.rate,
+    webspeechAtual = { inicio: startedAt, texto: text, rate: rate,
       vozId: voice.voiceURI || voice.name || 'navegador-padrao',
       inicioChars: inicioChars };
-    function armarWatchdog() {
-      limparWebspeechWatchdog();
-      var esperadoMs = textoFalar.length /
-        (CHARS_PER_SECOND * utterance.rate) * 1000;
-      /* Sem onstart em 6s ou frase estourando 2,5× o esperado:
-         a voz do navegador travou (bug conhecido do Chrome).
-         Cancela e pausa honesto nesta frase, sem pular o livro. */
-      var limite = comecou
-        ? Math.max(6000, esperadoMs * 2 + 4000) : 6000;
-      webspeechWatchdog = setTimeout(function () {
-        if (gen !== generation || !state.tocando) return;
-        try { synth.cancel(); } catch (e) {}
-        webspeechAtual = null;
-        consecutiveErrors++;
-        if (consecutiveErrors < 2) {
-          state.erro = 'A voz do navegador travou e eu retomei nesta frase.';
-          speakCurrent({ inicioChars: inicioChars });
-        } else {
-          failVoice('A voz do navegador travou nesta frase e a leitura ' +
-            'pausou aqui. Toque em tocar de novo ou baixe uma voz do catálogo em Vozes.');
-        }
-      }, limite);
-    }
-    utterance.onstart = function () {
-      if (gen !== generation) return;
-      comecou = true;
-      webspeechAtual.inicio = Date.now();
-      armarWatchdog();
-    };
-    utterance.onboundary = function () {
-      if (gen !== generation) return;
-      comecou = true;
-      armarWatchdog();
-    };
-    utterance.onend = function () {
+    function falarTrecho(indice) {
       if (gen !== generation || !state.tocando) return;
-      limparWebspeechWatchdog();
-      webspeechAtual = null;
-      consecutiveErrors = 0;
-      if (Date.now() - startedAt < 300 && textoFalar.length > 40) {
-        fastEnds++;
-        if (fastEnds >= 3) {
-          fastEnds = 0;
-          failVoice('A voz não conseguiu narrar neste navegador e a ' +
-            'leitura parou para não travar. Toque em tocar de novo ou ' +
-            'troque a voz em Vozes.');
+      var trecho = trechos[indice];
+      var utterance = new SpeechSynthesisUtterance(trecho);
+      utterance.voice = voice;
+      utterance.lang = voice.lang || 'pt-BR';
+      utterance.rate = rate;
+      utterance.pitch = clamp(Number(s.tomVoz) || 1, 0.5, 1.5);
+      utterance.volume = sleepVolume();
+      var comecou = false;
+      var trechoInicio = Date.now();
+      function armarWatchdog() {
+        limparWebspeechWatchdog();
+        var esperadoMs = trecho.length / (CHARS_PER_SECOND * rate) * 1000;
+        var limite = comecou ? Math.max(6000, esperadoMs * 2 + 4000) : 6000;
+        webspeechWatchdog = setTimeout(function () {
+          if (gen !== generation || !state.tocando) return;
+          try { synth.cancel(); } catch (e) {}
+          webspeechAtual = null;
+          consecutiveErrors++;
+          if (consecutiveErrors < 2) {
+            state.erro = 'A voz do navegador travou e eu retomei nesta frase.';
+            speakCurrent({ inicioChars: inicioChars });
+          } else {
+            failVoice('A voz do navegador travou nesta frase e a leitura ' +
+              'pausou aqui. Toque em tocar de novo ou troque a voz em Vozes.');
+          }
+        }, limite);
+      }
+      utterance.onstart = function () {
+        if (gen !== generation) return;
+        comecou = true;
+        if (webspeechAtual) webspeechAtual.inicio = Date.now();
+        armarWatchdog();
+      };
+      utterance.onboundary = function () {
+        if (gen !== generation) return;
+        comecou = true;
+        armarWatchdog();
+      };
+      utterance.onend = function () {
+        if (gen !== generation || !state.tocando) return;
+        limparWebspeechWatchdog();
+        if (indice + 1 < trechos.length) {
+          setTimeout(function () { falarTrecho(indice + 1); },
+            pausaApos(trecho) / Math.max(0.5, rate));
           return;
         }
-      } else {
-        fastEnds = 0;
-      }
-      state.frase++;
-      saveProgressThrottled();
-      if (state.frase >= ch.frases.length) advanceChapterOrFinish();
-      else { emit(); speakCurrent(); }
-    };
-    utterance.onerror = function (event) {
-      if (gen !== generation || !state.tocando) return;
-      if (event.error === 'interrupted' || event.error === 'canceled') return;
-      limparWebspeechWatchdog();
-      webspeechAtual = null;
-      consecutiveErrors++;
-      if (consecutiveErrors >= 3) {
-        failVoice('A voz falhou várias vezes seguidas e a narração pausou ' +
-          'nesta frase. Confira a voz escolhida em Vozes e tente de novo.');
-        return;
-      }
-      /* Erro não pula a frase: tenta a mesma de novo com espera. */
-      var genAtError = generation;
-      setTimeout(function () {
-        if (genAtError !== generation || !state.tocando) return;
-        speakCurrent({ inicioChars: inicioChars });
-      }, 500);
-    };
+        webspeechAtual = null;
+        consecutiveErrors = 0;
+        if (Date.now() - startedAt < 300 && textoFalar.length > 40) {
+          fastEnds++;
+          if (fastEnds >= 3) {
+            fastEnds = 0;
+            failVoice('A voz não conseguiu narrar neste navegador e a ' +
+              'leitura parou para não travar. Toque em tocar de novo ou ' +
+              'troque a voz em Vozes.');
+            return;
+          }
+        } else {
+          fastEnds = 0;
+        }
+        state.frase++;
+        saveProgressThrottled();
+        if (state.frase >= ch.frases.length) advanceChapterOrFinish();
+        else { emit(); speakCurrent(); }
+      };
+      utterance.onerror = function (event) {
+        if (gen !== generation || !state.tocando) return;
+        if (event.error === 'interrupted' || event.error === 'canceled') return;
+        limparWebspeechWatchdog();
+        webspeechAtual = null;
+        consecutiveErrors++;
+        if (consecutiveErrors >= 3) {
+          failVoice('A voz falhou várias vezes seguidas e a narração pausou ' +
+            'nesta frase. Confira a voz escolhida em Vozes e tente de novo.');
+          return;
+        }
+        var genAtError = generation;
+        setTimeout(function () {
+          if (genAtError !== generation || !state.tocando) return;
+          speakCurrent({ inicioChars: inicioChars });
+        }, 500);
+      };
+      armarWatchdog();
+      synth.speak(utterance);
+    }
     state.tocando = true;
     if (!speakingSince) speakingSince = Date.now();
     emit();
     updateMediaSession();
-    armarWatchdog();
-    synth.speak(utterance);
+    falarTrecho(0);
   }
 
   function failVoice(message) {
@@ -4052,132 +3940,30 @@
        áudio. Quando a pessoa toca em ouvir, é só reproduzir
        arquivo — sem "Preparando a voz…" longo. Para na hora se a
        narração começar (a fila serial é de quem está ouvindo). */
-    aquecer: function (livro) {
-      if (state.tocando) return Promise.resolve(false);
-      /* Preparação visível rodando já é o aquecimento com dono:
-         não enfileirar outra frente disputando o motor. */
-      if (preJob && (preJob.status === 'gerando' ||
-          preJob.status === 'conferindo' ||
-          preJob.status === 'preparando')) {
-        return Promise.resolve(false);
-      }
-      var vozId = vozEscolhidaId();
-      if (!vozCatalogoBaixada(vozId)) {
-        var baixadas = vozesCatalogoBaixadas();
-        if (!baixadas.length) return Promise.resolve(false);
-        vozId = baixadas[0];
-      }
-      /* Dedupe: abrir app/livro/importar e voltar à aba chamavam
-         aquecer de novo e duplicavam ensureVoice/pré-geração. */
-      var chave = vozId + '|' + (livro ? livro.id : '') + '|' +
-        (livro ? (livro.capituloAtual || 0) + ':' + (livro.fraseAtual || 0) : '');
-      if (aquecimentoAtual && aquecimentoAtual.chave === chave &&
-          Date.now() - aquecimentoAtual.em < 120000) {
-        return aquecimentoAtual.promise;
-      }
-      var seq = ++aquecimentoSeq;
-      var promessa = aquecerInterno(livro, vozId, seq);
-      aquecimentoAtual = { chave: chave, promise: promessa, em: Date.now() };
-      promessa.catch(function () {
-        if (aquecimentoAtual && aquecimentoAtual.promise === promessa) {
-          aquecimentoAtual = null;
-        }
-      });
-      return promessa;
+    aquecer: function () {
+      /* Sem motor para aquecer: só pede a lista de vozes ao
+         navegador para o play não esperar o voiceschanged. */
+      return Voices.ready().then(function () { return true; });
     },
-    /* Preparação visível: estimar antes, preparar capítulo/livro/
-       janela separados, pausar/continuar/cancelar, estado detalhado
-       (state.preGeracao / onProgress(feitos,total,snapshot)) e
-       checkpoint que retoma após reload pulando o cache. */
-    estimarPreGeracao: estimarPreGeracao,
-    estadoPreGeracao: function () { return snapshotPreAtual(); },
-    pausarPreGeracao: function () { return pausarPre(); },
-    continuarPreGeracao: function (onProgress) {
-      return continuarPre(onProgress);
+    estimarPreGeracao: function () {
+      return Promise.resolve({ pronta: false, totalPedacos: 0,
+        faltamPedacos: 0, motivo: 'A voz do navegador narra na hora; não há áudio para preparar.' });
     },
-    cancelarPreGeracao: function () { return cancelarPre(); },
-    descartarPreGeracao: function () { return descartarPre(); },
-    marcarAudioCache: function (livroId, capitulo, marcado) {
-      return marcarPre(livroId, capitulo, marcado);
+    estadoPreGeracao: function () { return null; },
+    pausarPreGeracao: function () {},
+    continuarPreGeracao: function () { return Promise.resolve(false); },
+    cancelarPreGeracao: function () {},
+    descartarPreGeracao: function () {},
+    marcarAudioCache: function () { return Promise.resolve(false); },
+    preGerar: function () {
+      return Promise.reject(new Error(
+        'A voz do navegador narra na hora; não há áudio para preparar.'));
     },
-    preGerar: function (livro, escopo, onProgress, opcoes) {
-      return iniciarPre(livro, escopo, onProgress, opcoes);
+    exportarTarefasColab: function () {
+      return Promise.reject(new Error('Narração externa desativada: só a voz do navegador.'));
     },
-    exportarTarefasColab: function (livro, escopo, vozId) {
-      return A.DB.getChapters(livro.id).then(function (lista) {
-        var normalize = A.Text ? A.Text.normalizeForSpeech
-          : function (t) { return t; };
-        var atual = livro.capituloAtual || 0;
-        var tarefas = [];
-        (lista || []).forEach(function (c, ci) {
-          if (escopo === 'capitulo' && ci !== atual) return;
-          (c.frases || []).forEach(function (frase, fi) {
-            var texto = normalize(frase);
-            if (!texto || !/[A-Za-zÀ-ÿ0-9]/.test(texto)) return;
-            tarefas.push({ capitulo: ci, capituloTitulo: c.titulo || '',
-              frase: fi, texto: texto });
-          });
-        });
-        /* Velocidade 1 no pacote; na volta toca em qualquer
-           velocidade (chave do Colab não leva velocidade). */
-        return { formato: 'audiolivros-colab-tarefas-v1',
-          livro: livro.titulo || '', autor: livro.autor || '',
-          vozId: vozId, velocidade: 1, tarefas: tarefas };
-      });
-    },
-    importarPacoteColab: function (manifesto, lerArquivo, onProgress) {
-      var itens = (manifesto && manifesto.itens) || [];
-      var vozId = manifesto && manifesto.vozId;
-      if (!vozId || !itens.length || itens.length > 20000 ||
-          !(A.KokoroVoices && A.KokoroVoices.isKokoro(vozId))) {
-        return Promise.reject(new Error('Pacote sem manifesto válido.'));
-      }
-      var feitos = 0, recusados = 0;
-      function audioValido(bytes) {
-        if (!bytes || bytes.length < 512 || bytes.length > 16 * 1024 * 1024) {
-          return false;
-        }
-        var b = bytes;
-        return (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || // ID3
-          (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) ||              // MP3
-          (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) || // RIFF
-          (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53);   // OggS
-      }
-      function passo(i) {
-        if (i >= itens.length) return Promise.resolve(feitos);
-        var item = itens[i];
-        var nome = String((item && item.arquivo) || '');
-        if (!nome || nome.indexOf('..') >= 0 || nome.charAt(0) === '/' ||
-            !item.texto || String(item.texto).length > 5000) {
-          recusados++;
-          if (onProgress) { try { onProgress(i + 1, itens.length); } catch (e) {} }
-          return passo(i + 1);
-        }
-        return lerArquivo(nome).then(function (bytes) {
-          var dados = bytes instanceof Uint8Array ? bytes
-            : new Uint8Array(bytes || []);
-          if (!audioValido(dados)) { recusados++; return null; }
-          return chaveColab(vozId, String(item.texto)).then(function (chave) {
-            var tipo = dados[0] === 0x52 ? 'audio/wav'
-              : dados[0] === 0x4f ? 'audio/ogg' : 'audio/mpeg';
-            return audioCacheGravar(chave, new Blob([dados], { type: tipo }))
-              .then(function (ok) { if (ok) feitos++; else recusados++; });
-          });
-        }).catch(function () { recusados++; }).then(function () {
-          if (onProgress) {
-            try { onProgress(i + 1, itens.length); } catch (e) {}
-          }
-          return passo(i + 1);
-        });
-      }
-      return passo(0).then(function () {
-        if (!feitos) {
-          throw new Error('Nenhuma frase do pacote entrou no cache ' +
-            '(arquivo inválido ou sem espaço neste aparelho).');
-        }
-        return { importados: feitos, recusados: recusados,
-                 total: itens.length, vozId: vozId };
-      });
+    importarPacoteColab: function () {
+      return Promise.reject(new Error('Pacote de áudio desativado: só a voz do navegador.'));
     },
     /* Espaço pelo índice de metadados (reconciliarCacheAudio):
        nenhum blob conhecido é lido para somar tamanho. */

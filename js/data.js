@@ -39,11 +39,12 @@
     retomarAoAbrir: true,
     modoCarro: false,
     // Voz
-    vozPadrao: 'kokoro:dora', // Dora Clara é a voz padrão (30/12/2026)
-    doraPadraoAplicada: false, // migração única do padrão antigo
-    doraPadraoV2Aplicada: false, // 30/12: Dora padrão mesmo sobre escolha anterior (pedido de Samuel)
-    vozOnlinePermitida: false, // padrão: só voz LOCAL (texto não sai do aparelho)
-    processamentoRapidoOnline: false, // opt-in: vozes neurais online rápidas (texto vai ao servidor)
+    vozPadrao: 'navegador-padrao', // 01/01/2027: só voz do navegador (speechSynthesis pt-BR)
+    doraPadraoAplicada: true,
+    doraPadraoV2Aplicada: true,
+    vozNavegadorV1Aplicada: false, // migração única: aposenta vozes neurais/online salvas
+    vozOnlinePermitida: true, // permite a melhor pt-BR do navegador (Google/Microsoft natural); desligar = só local
+    processamentoRapidoOnline: false, // aposentado: nenhum servidor de voz
     tomVoz: 1.0,
     ritmoVoz: 1.0,
     vozesFavoritas: [],       // ids do catálogo de vozes favoritados
@@ -133,9 +134,12 @@
       ? c.filtroVozes.filtros : []).filter(function (x) {
         return typeof x === 'string' && x.length <= 40;
       }).slice(0, 10);
-    if (typeof c.vozPadrao !== 'string' || c.vozPadrao.length > 120) {
-      c.vozPadrao = 'kokoro:dora';
+    if (typeof c.vozPadrao !== 'string' || c.vozPadrao.length > 120 ||
+        /^(kokoro|piper|qwen|vox|online):/.test(c.vozPadrao) ||
+        /^voicestudio-/.test(c.vozPadrao)) {
+      c.vozPadrao = 'navegador-padrao';
     }
+    c.processamentoRapidoOnline = false;
     return c;
   }
 
@@ -151,26 +155,28 @@
         // trocar depois não é desfeito (a marca fica salva).
         // Só recursos futuros sem motor voltam para a Dora; as
         // expressivas narram no motor leve e podem ficar selecionadas.
-        if (/^voicestudio-/.test(String(merged.vozPadrao || ''))) {
-          merged.vozPadrao = 'kokoro:dora';
+        if (!merged.vozNavegadorV1Aplicada) {
+          /* 01/01/2027 (Samuel): esquece outras vozes — só a voz do
+             navegador. Migração única aposenta escolha neural/online
+             salva, desliga o servidor de voz e permite a melhor
+             pt-BR do navegador (Google/Microsoft natural, que pode
+             ser online); quem quiser só local desliga em Vozes. */
+          merged.vozNavegadorV1Aplicada = true;
+          merged.doraPadraoAplicada = true;
+          merged.doraPadraoV2Aplicada = true;
+          if (/^(kokoro|piper|qwen|vox|online):/.test(String(merged.vozPadrao || '')) ||
+              /^voicestudio-/.test(String(merged.vozPadrao || ''))) {
+            merged.vozPadrao = 'navegador-padrao';
+          }
+          merged.processamentoRapidoOnline = false;
+          merged.vozOnlinePermitida = true;
+          merged.tomVoz = 1;
+          merged.ritmoVoz = 1;
           Settings.save(merged);
         }
         if (!merged.sonoPadraoV2Aplicada) {
-          /* Sono padrão era 30 min de fábrica: todo play armava o
-             timer (e o fade) sem a pessoa pedir. Migração única
-             desliga; quem quiser liga em Ajustes/player. */
           merged.sonoPadraoV2Aplicada = true;
           if (Number(merged.sonoPadrao) === 30) merged.sonoPadrao = 0;
-          Settings.save(merged);
-        }
-        if (!merged.doraPadraoV2Aplicada) {
-          // Samuel pediu a Dora como padrão e ela não veio para quem
-          // já tinha outra voz ativa (ex.: Faber baixada). Esta
-          // migração única força a Dora uma vez; trocar depois vale
-          // e não é desfeito (a marca fica salva).
-          merged.doraPadraoV2Aplicada = true;
-          merged.doraPadraoAplicada = true;
-          merged.vozPadrao = 'kokoro:dora';
           Settings.save(merged);
         }
         return sanearSettings(merged);

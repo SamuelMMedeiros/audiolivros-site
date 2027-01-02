@@ -148,7 +148,7 @@
   }
   function definirSetting(chave, valor) {
     settings[chave] = valor;
-    if (chave === "vozOnlinePermitida" || chave === "processamentoRapidoOnline") vozesCache = null; // lista muda
+    if (chave === "vozOnlinePermitida") vozesCache = null; // lista muda
     salvarSettings();
     aplicarSettings();
   }
@@ -1035,7 +1035,7 @@
     try { originalMeta = DB && DB.getOriginalMeta ? await DB.getOriginalMeta(l.id) : null; } catch (e) {}
     capitulosDetalhe = capitulos;
     if (vista !== "detalhe" || String(livroAtualId) !== String(l.id)) return;
-    aquecerVozEmFundo(l); // abrir o livro já prepara a voz p/ o play
+    aquecerVozEmFundo(l); // só pede a lista de vozes ao navegador
     var pos = posicaoLivro(l), prog = progressoLivro(l), status = statusLivro(l);
     var totalFrases = capitulos.reduce(function (s, c) { return s + ((c.frases || []).length); }, 0);
     var etiquetas = [];
@@ -1107,41 +1107,12 @@
           icone("upload_file") + " Anexar arquivo original</button></div>") +
       "</section>" +
 
-      '<section class="cartao"><h2>' + icone("download") + " Ouvir offline, sem espera</h2>" +
-      '<p class="sub">Preparo o áudio agora com a voz escolhida e guardo neste ' +
-      "aparelho, com progresso na tela: dá para pausar, continuar depois " +
-      "(inclusive após fechar a página) e ouvir o parcial pronto enquanto " +
-      "o resto termina. Depois é só tocar o arquivo: sem síntese na hora, " +
-      "sem engasgo, funciona em modo avião. Ocupa espaço (cerca de 3 MB " +
-      "por minuto de narração em WAV) — a estimativa exata aparece antes " +
-      "de começar, e dá para apagar em Vozes quando quiser.</p>" +
-      '<div class="acoes-linha">' +
-      '<button type="button" class="btn btn-tonal" data-preparar="janela">' +
-      icone("schedule") + " Preparar janela de 4 min</button>" +
-      '<button type="button" class="btn btn-tonal" data-preparar="capitulo">' +
-      icone("download") + " Preparar capítulo atual</button>" +
-      '<button type="button" class="btn btn-tonal" data-preparar="livro">' +
-      icone("download") + " Preparar livro inteiro</button></div>" +
-      '<p class="card-meta" id="pregerar-status" aria-live="polite"></p></section>' +
-
-      '<section class="cartao"><h2>' + icone("auto_stories") +
-      " Narração expressiva no Colab (opcional)</h2>" +
-      '<p class="sub">Para a voz expressiva original (Marina/Rafael) narrar este ' +
-      "livro inteiro: exporte as tarefas, rode o caderno gratuito do Colab na sua " +
-      "conta Google e importe o pacote de áudio de volta. O áudio entra no cache " +
-      "deste aparelho e toca offline, sem processar nada na hora. Capítulo leva " +
-      "minutos no Colab; livro inteiro, em sessões.</p>" +
-      '<label class="campo">Voz expressiva<select id="colab-voz">' +
-      '<option value="vox:marina">Marina Expressiva</option>' +
-      '<option value="vox:rafael">Rafael Expressivo</option></select></label>' +
-      '<div class="acoes-linha">' +
-      '<button type="button" class="btn btn-tonal" data-colab-exportar="capitulo">' +
-      icone("download") + " Exportar capítulo p/ Colab</button>" +
-      '<button type="button" class="btn btn-tonal" data-colab-exportar="livro">' +
-      icone("download") + " Exportar livro p/ Colab</button>" +
-      '<button type="button" class="btn btn-primario" id="btn-colab-importar">' +
-      icone("upload_file") + " Importar pacote de áudio</button></div>" +
-      '<p class="card-meta" id="colab-status" aria-live="polite"></p></section>' +
+      '<section class="cartao"><h2>' + icone("graphic_eq") + " Narração</h2>" +
+      '<p class="sub">A voz do navegador lê na hora, frase a frase, ' +
+      "sem baixar modelo e sem preparar áudio. Acompanhar a leitura " +
+      "e tocar numa frase para ouvir dali continua igual. Se a voz " +
+      "escolhida for local, funciona sem internet depois que a " +
+      "página abriu.</p></section>" +
 
       '<section class="cartao"><h2>' + icone("playlist_play") + " Capítulos</h2>" +
       htmlControleSecoes(l, capitulos) +
@@ -1184,32 +1155,6 @@
     // Sem posição explícita: tocarLivro/Player respeitam o ajuste
     // "Retomar de onde parou" (retoma ou começa do início).
     $("#btn-ouvir").addEventListener("click", function () { tocarLivro(l); });
-    $$("[data-preparar]", main).forEach(function (b) {
-      b.addEventListener("click", function () {
-        abrirPreparacao(l, b.dataset.preparar);
-      });
-    });
-    aoMudarPreparacao(estadoPlayer());
-    $$("[data-colab-exportar]", main).forEach(function (b) {
-      b.addEventListener("click", async function () {
-        try {
-          var voz = ($("#colab-voz", main) || {}).value || "vox:marina";
-          var pacote = await Player.exportarTarefasColab(l, b.dataset.colabExportar, voz);
-          var blob = new Blob([JSON.stringify(pacote)], { type: "application/json" });
-          var a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = "audiolivros-colab-" +
-            (b.dataset.colabExportar === "livro" ? "livro" : "capitulo") + ".json";
-          a.click();
-          setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-          toast(pacote.tarefas.length + " frases exportadas. Rode o caderno do Colab e importe o pacote de volta.");
-        } catch (e) { toast(erroAmigavel(e, "Não consegui exportar agora.")); }
-      });
-    });
-    var btnColabImportar = $("#btn-colab-importar", main);
-    if (btnColabImportar) btnColabImportar.addEventListener("click", function () {
-      $("#input-pacote-colab").click();
-    });
     $("#btn-excluir").addEventListener("click", function () { confirmarExcluir(l); });
     $("#btn-editar").addEventListener("click", function () { dialogoEditar(l); });
     var btnAnexar = $("#btn-anexar-original");
@@ -1769,97 +1714,40 @@
   /* Desligar consentimento com a voz online tocando troca na hora
      para a voz local/Dora, sem esperar a próxima frase. */
   function aplicarConsentimentoVoz(chave) {
-    if (!Player || !Player.setVoice) return;
-    var atual = String(settings.vozPadrao || "");
-    if (chave === "processamentoRapidoOnline" &&
-        !settings.processamentoRapidoOnline && /^online:/.test(atual)) {
-      definirSetting("vozPadrao", "kokoro:dora");
-      Player.setVoice("kokoro:dora");
-      toast("Processamento online desligado. A narração voltou para a Dora Clara.");
-    } else if (chave === "vozOnlinePermitida" && !settings.vozOnlinePermitida &&
-        Player.state && Player.state.tocando) {
-      Player.setVoice(atual);
+    if (chave !== "vozOnlinePermitida") return;
+    vozesCache = null;
+    if (Player && Player.setVoice && Player.state && Player.state.tocando) {
+      Player.setVoice(String(settings.vozPadrao || "navegador-padrao"));
     }
+    if (!settings.vozOnlinePermitida)
+      toast("Só vozes locais do aparelho agora.");
   }
   async function renderVozes(main) {
     main.innerHTML =
       '<div class="cabecalho-pagina"><h1>Vozes</h1><p>' +
-      (CatalogoVozes ? CatalogoVozes.CATALOGO.length : 14) + " vozes para ouvir e comparar: " +
-      "use o filtro para achar a sua, ouça a amostra de cada uma e favorite as que mais gostar.</p></div>" +
-      '<p class="aviso">' + icone("shield") +
-      "Por padrão, só voz <b>local</b>: o texto narrado não sai do aparelho. " +
-      "Voz <b>online</b> pode enviar o texto ao fornecedor da voz e só funciona se você permitir abaixo.</p>" +
+      "Só a voz do navegador, em português: a padrão escolhe a melhor " +
+      "pt-BR deste aparelho (Google/Microsoft natural quando existe). " +
+      "Nada para baixar.</p></div>" +
       '<section class="cartao" aria-label="Privacidade da voz">' +
-      linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
-        "Envia o texto narrado ao fornecedor da voz quando a voz escolhida é online. " +
-        "Desligado, só vozes locais do aparelho são usadas.") +
-      linhaInterruptor("processamentoRapidoOnline", "Processamento rápido online",
-        "Francisca e Antônio Rápidos: o texto da frase é processado no servidor " +
-        "(voz neural da Microsoft) e o áudio volta pronto, guardado em cache neste " +
-        "aparelho para ouvir depois sem internet — inclusive pré-busca do começo ao " +
-        "abrir/importar o livro, para o play sair na hora. Muito mais rápido que gerar no " +
-        "aparelho, inclusive no PC. Desligado (padrão), nada sai daqui; se o servidor " +
-        "falhar, a narração continua com a voz local baixada.") + "</section>" +
+      linhaInterruptor("vozOnlinePermitida", "Permitir voz online do navegador",
+        "Algumas vozes do navegador (ex.: Google) são online e podem enviar o texto " +
+        "narrado ao fornecedor da voz. Ligado, a melhor pt-BR pode ser usada; " +
+        "desligado, só vozes locais do aparelho.") + "</section>" +
       '<section class="cartao" aria-label="Ritmo e tom da voz"><h2>' + icone("tune") +
       " Ritmo e tom</h2>" +
-      linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
-      linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (voz do navegador; a neural mantém o tom dela).", 0.5, 1.5, 0.05, "vezes") +
+      linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (1,00 é o natural; vale na amostra e soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
+      linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo (1,00 é o natural).", 0.5, 1.5, 0.05, "vezes") +
       "</section>" +
-      '<section class="cartao" aria-label="Espaço das vozes e áudios"><h2>' +
+      '<section class="cartao" aria-label="Espaço neste aparelho"><h2>' +
       icone("storage") + " Espaço neste aparelho</h2>" +
       '<p class="sub" id="espaco-vozes">Conferindo o espaço usado…</p>' +
       '<div class="acoes-linha"><button type="button" class="btn btn-tonal" ' +
       'id="btn-limpar-audio-cache">' + icone("delete") +
-      " Apagar áudios pré-gerados</button></div>" +
-      '<p class="sub">Apagar os áudios não apaga livros nem vozes baixadas; ' +
-      "a narração volta a gerar na hora (ou pré-gere de novo).</p></section>" +
-      '<section aria-label="Catálogo de vozes"><h2 style="margin-bottom:12px">Catálogo de vozes</h2>' +
-      '<p class="sub">As <b>leves offline</b> narram neste aparelho, sem o texto do livro sair daqui. ' +
-      "<b>Dora Clara é a voz padrão</b>: um download só (cerca de 124 MB com o motor, prefira o Wi-Fi) " +
-      "libera ela, Alex Narrador, Contador Grave, a mistura Dora + Alex e a Dora Personalizada. " +
-      "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma (cerca de 93 MB a primeira). " +
-      "Dá para apagar qualquer download quando quiser. " +
-      "As <b>expressivas</b> (Sofia, Nicolau, Rafael, <b>Marina</b> e Rafael Expressivo) " +
-      "também narram neste aparelho, no mesmo download, e dá para selecionar no player.</p>" +
-      '<div class="filtro-vozes">' +
-      '<div class="busca-campo">' + icone("search") +
-      '<input id="busca-voz" type="search" autocomplete="off" ' +
-      'placeholder="Buscar voz pelo nome…" aria-label="Buscar voz pelo nome" value="' +
-      esc(settings.filtroVozes.busca) + '"></div>' +
-      '<div class="chips-vozes" id="chips-vozes" role="group" aria-label="Filtrar o catálogo de vozes"></div>' +
-      '<p class="card-meta catalogo-resumo" id="catalogo-resumo" aria-live="polite"></p></div>' +
-      '<div id="lista-catalogo-vozes"><p class="card-meta">' + icone("schedule") + " Conferindo vozes baixadas…</p></div>" +
-      '<p class="sub">Créditos e licenças: Cadu e Jeff Leve (dataset CC0) e Edresson Direto, ' +
-      'do projeto aberto Piper. Faber: dataset CC0 sobre a base Hi-Fi TTS ' +
-      '(gravações da leitora Cori Samuel, NVIDIA), licenciada em ' +
-      '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>; ' +
-      'a voz é um modelo treinado/adaptado a partir dessa base. Edresson Direto: ' +
-      'modelo treinado/adaptado a partir do corpus ' +
-      '<a href="https://github.com/Edresson/TTS-Portuguese-Corpus" target="_blank" rel="noopener">TTS-Portuguese-Corpus</a>, ' +
-      'licenciado em ' +
-      '<a href="https://creativecommons.org/licenses/by/4.0/deed.pt-br" target="_blank" rel="noopener">CC BY 4.0</a>. ' +
-      "Motor ONNX Runtime (MIT); fonemizador eSpeak NG (GPL-3.0). " +
-      "Dora Clara, Alex Narrador, Contador Grave e a mistura Dora + Alex são vozes do projeto aberto " +
-      "Kokoro (Apache-2.0); a Dora Personalizada é uma variação a partir da Dora. " +
-      "Sofia Expressiva, Nicolau Calmo e Rafael Cinematográfico são vozes criadas com " +
-      "Qwen3-TTS VoiceDesign (Apache-2.0). Marina Expressiva e Rafael Expressivo são vozes criadas " +
-      "por descrição com VoxCPM2 (Apache-2.0). Todas são vozes sintéticas: nenhuma é clone de ninguém.</p></section>" +
-      (catalogoDisponivel()
-        ? '<p class="sub">As vozes do navegador (Google/Microsoft) ficam só como reserva, ' +
-          "se o catálogo falhar neste aparelho — por isso não aparecem na seleção.</p>"
-        : '<section aria-label="Voz leve do navegador"><h2 style="margin-bottom:12px">Voz leve (neste aparelho)</h2>' +
-          '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>") +
-      '<section style="margin-top:26px" aria-label="Recursos futuros"><h2 style="margin-bottom:12px">Em breve</h2>' +
-      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("record_voice_over") + "</span>" +
-      '<span class="info"><b>Voz criada</b><span class="voz-perfil">Recurso futuro: uma voz personalizada para narrar seus livros. ' +
-      "Enquanto isso, o catálogo acima já tem vozes para todo gosto.</span></span>" +
-      '<span class="voz-acoes"><span class="selo-futuro">Em breve</span></span></div>' +
-      '<div class="voz-item" aria-disabled="true"><span class="voz-icone">' + icone("mic") + "</span>" +
-      '<span class="info"><b>Minha voz</b><span class="voz-perfil">Recurso futuro: narrar com a sua própria voz, ' +
-      "gravada e autorizada por você.</span></span>" +
-      '<span class="voz-acoes"><span class="selo-futuro">Em breve</span></span></div>' +
-      '<p class="aviso">' + icone("shield") +
-      "Sua voz só é gravada e usada com a sua autorização.</p></section>";
+      " Apagar áudios guardados de versões anteriores</button></div>" +
+      '<p class="sub">Não apaga livros. A narração atual não guarda áudio: ' +
+      "a voz do navegador lê na hora.</p></section>" +
+      '<section aria-label="Vozes do navegador"><h2 style="margin-bottom:12px">Vozes do navegador</h2>' +
+      '<div id="lista-vozes"><p class="card-meta">' + icone("schedule") + " Procurando vozes do navegador…</p></div></section>";
     $$("[data-setting-switch]", main).forEach(function (b) {
       b.addEventListener("click", function () {
         var chave = b.dataset.settingSwitch;
@@ -1883,7 +1771,6 @@
             r.dataset.settingSlider === "tomVoz") aplicarRitmoAgora();
       });
     });
-    ligarFiltroVozes(main);
     (async function () {
       var alvoEspaco = $("#espaco-vozes", main);
       var btnLimpar = $("#btn-limpar-audio-cache", main);
@@ -1892,7 +1779,7 @@
         var partes = [];
         if (Player && Player.espacoAudioCache) {
           var audio = await Player.espacoAudioCache();
-          partes.push("Áudios pré-gerados: " + audio.itens +
+          partes.push("Áudios guardados de versões anteriores: " + audio.itens +
             (audio.itens === 1 ? " trecho, " : " trechos, ") +
             fmtMB(audio.bytes) + ".");
         }
@@ -1914,9 +1801,9 @@
       mostrarEspaco();
       if (btnLimpar) btnLimpar.addEventListener("click", async function () {
         var escolhaLimpar = await dialogoEscolha(
-          "<h2>Apagar os áudios pré-gerados?</h2>" +
-          "<p>Todos os áudios pré-gerados deste aparelho serão apagados. " +
-          "Livros e vozes baixadas ficam.</p>" +
+          "<h2>Apagar os áudios guardados?</h2>" +
+          "<p>Os áudios guardados de versões anteriores serão apagados. " +
+          "Livros ficam; a voz do navegador não precisa deles.</p>" +
           '<div class="acoes"><button type="button" class="btn btn-texto" id="limpar-audio-nao">Cancelar</button>' +
           '<button type="button" class="btn btn-perigo" id="limpar-audio-sim">' +
           icone("delete") + " Apagar áudios</button></div>",
@@ -1924,24 +1811,21 @@
         if (escolhaLimpar !== "sim") return;
         var limpou = Player && Player.limparAudioCache
           ? await Player.limparAudioCache() : false;
-        toast(limpou ? "Áudios pré-gerados apagados."
+        toast(limpou ? "Áudios guardados apagados."
           : "Não consegui apagar todos os áudios agora. Tente de novo.");
         mostrarEspaco();
       });
     })();
-    carregarAmostrasNovas().catch(function () { /* clique tenta de novo e avisa */ });
-    carregarAmostrasPiper().catch(function () { /* idem */ });
-    renderCatalogoVozes(main);
     var vozes = await obterVozes();
     if (vista !== "vozes") return;
     var alvo = $("#lista-vozes");
-    if (!alvo) return; // catálogo disponível: navegador é só reserva
+    if (!alvo) return;
     if (!vozes.length) {
       alvo.innerHTML = '<div class="vazio">' + icone("volume_up") + "<h2>Nenhuma voz encontrada</h2>" +
         "<p>Este navegador não ofereceu vozes de narração. Tente o Chrome/Edge ou instale uma voz em português no aparelho.</p></div>";
       return;
     }
-    var disponiveis = vozes.filter(function (v) { return v.tipo !== "futura" && v.tipo !== "neural"; });
+    var disponiveis = vozes.filter(function (v) { return v.tipo === "navegador"; });
     var reais = disponiveis.filter(function (v) { return vozId(v) !== "navegador-padrao"; });
     var atual = String(settings.vozPadrao || "");
     if (!reais.length) {
@@ -2005,8 +1889,8 @@
         }
         if (String(settings.vozPadrao || "") === item.dataset.voz &&
             item.dataset.voz !== "navegador-padrao") {
-          definirSetting("vozPadrao", "kokoro:dora");
-          toast("Voz desativada. A narração volta para a Dora Clara, a padrão.");
+          definirSetting("vozPadrao", "navegador-padrao");
+          toast("Voz desativada. A narração volta para a melhor pt-BR do navegador.");
         } else {
           definirSetting("vozPadrao", item.dataset.voz);
           toast("Voz ativa para a narração.");
@@ -3601,16 +3485,12 @@ return html;
         '<button type="button" class="btn btn-tonal" data-nav="vozes">Escolher</button></div>' +
         linhaSlider("tomVoz", "Tom da voz", "Mais grave ou mais agudo.", 0.5, 1.5, 0.05, "vezes") +
         linhaSlider("ritmoVoz", "Ritmo da voz", "Velocidade base da fala (soma com a do player).", 0.5, 1.5, 0.05, "vezes") +
-        linhaInterruptor("vozOnlinePermitida", "Permitir voz online",
-          "Envia o texto narrado ao fornecedor da voz quando a voz é online. " +
-          "Desligado (padrão), só voz local do aparelho — o texto não sai daqui.") +
-        linhaInterruptor("processamentoRapidoOnline", "Processamento rápido online",
-          "Vozes Francisca/Antônio processadas no servidor, com cache do capítulo " +
-          "neste aparelho. O texto narrado vai ao servidor; desligado, nada sai daqui.") +
+        linhaInterruptor("vozOnlinePermitida", "Permitir voz online do navegador",
+          "Algumas vozes do navegador são online e podem enviar o texto narrado " +
+          "ao fornecedor. Desligado, só voz local do aparelho.") +
         '<p class="aviso">' + icone("info") +
-        "O catálogo na tela de Vozes tem 14 vozes com filtro: Dora Clara é a padrão e, com Alex e as outras leves, baixa e roda no aparelho; " +
-        "Cadu, Faber, Jeff Leve e Edresson Direto baixam uma a uma; as expressivas narram no mesmo motor da Dora e entram na seleção do player. " +
-        "“Minha voz”, com a sua própria voz autorizada, é um recurso futuro.</p>") +
+        "Só a voz do navegador narra: a padrão é a melhor pt-BR deste aparelho " +
+        "(Google/Microsoft natural quando existe), sem download de modelo.</p>") +
 
       secaoAjustes("Biblioteca", "library_books",
         [["mostrarContinuar", "Prateleira “Continuar ouvindo”"], ["mostrarQuero", "Prateleira “Quero ouvir”"],
@@ -3626,8 +3506,7 @@ return html;
         linhaInterruptor("mostrarProgresso", "Mostrar progresso", "Barra de progresso nos cards.") +
         linhaInterruptor("mostrarRestante", "Mostrar tempo restante", "“Faltam 2h 15min” nos cards.")) +
 
-      secaoAjustes("Geração e download", "storage",
-        linhaSlider("capitulosFrente", "Capítulos à frente", "Quantos capítulos preparar além do atual (geração por demanda).", 0, 10, 1, "numero") +
+      secaoAjustes("Metadados", "storage",
         linhaInterruptor("metadadosSoWifi", "Buscar capa e dados só no Wi-Fi",
           "Quando o navegador informa que a conexão é de celular, a busca de capa/dados espera. " +
           "Muitos navegadores não informam o tipo de conexão; nesses casos não dá " +
@@ -3663,13 +3542,13 @@ return html;
 
       secaoAjustes("Sobre", "info",
         '<p class="sub">Audiolivros — sua biblioteca pessoal e privada. ' +
-        "Importe EPUB, PDF, TXT, MD ou HTML, confirme capa e dados antes de salvar e ouça com as vozes " +
-        "neurais no aparelho ou com a voz do navegador. A conta registra as estatísticas; " +
+        "Importe EPUB, PDF, TXT, MD ou HTML, confirme capa e dados antes de salvar e ouça com a " +
+        "voz do navegador. A conta registra as estatísticas; " +
         "backup no Drive é opcional e salva só o livro.</p>" +
         '<p class="sub">Ao importar, só título, autor ou ISBN são usados na busca automática ' +
         "de capa e dados do livro — e você confirma tudo antes de salvar.</p>" +
         '<p class="sub">Privacidade: livros e ajustes ficam neste navegador. ' +
-        "A voz padrão é local; voz online só com a sua permissão (pode enviar o texto narrado ao fornecedor).</p>") +
+        "A voz é a do navegador; voz online dele só com a sua permissão (pode enviar o texto narrado ao fornecedor).</p>") +
       "</div>";
 
     // ligações
@@ -3679,7 +3558,7 @@ return html;
         var novo = !settings[chave];
         b.setAttribute("aria-checked", String(novo));
         definirSetting(chave, novo);
-        if (chave === "vozOnlinePermitida" || chave === "processamentoRapidoOnline") {
+        if (chave === "vozOnlinePermitida") {
           vozesCache = null;
           aplicarConsentimentoVoz(chave);
         }
@@ -3719,9 +3598,8 @@ return html;
       if (!el) return;
       var v = vozes.filter(function (x) { return String(vozId(x)) === String(settings.vozPadrao || ""); })[0];
       el.textContent = v
-        ? vozNome(v) + " · " + (v.tipo === "neural" ? "Neural, no aparelho"
-            : v.online ? "Online" : v.local ? "Local" : "Indisponível")
-        : "Dora Clara (padrão) — baixe em Vozes para ela narrar neste aparelho.";
+        ? vozNome(v) + " · " + (v.online ? "Online" : v.local ? "Local" : "Indisponível")
+        : "Melhor pt-BR do navegador (padrão).";
     });
   }
   async function exportarBackup() {
@@ -4822,10 +4700,6 @@ return html;
       '<button type="button" class="player-chip" id="player-voz" aria-label="Escolher a voz da narração. Atual: ' +
       esc(nomeVozAtualPlayer()) + '">' + icone("graphic_eq") +
       '<span id="player-voz-nome">Voz · ' + esc(nomeVozAtualPlayer()) + "</span></button>" +
-      '<button type="button" class="player-chip" id="player-preparar" ' +
-      'aria-label="Preparar áudio para ouvir sem espera">' +
-      icone("download") + '<span id="player-preparar-rotulo">' +
-      esc(rotuloChipPreparar(st)) + "</span></button>" +
       '<button type="button" class="player-chip" id="player-marcar">' + icone("bookmark_add") + " Marcar</button>" +
       '<button type="button" class="player-chip" id="player-capitulos">' +
       icone("playlist_play") + " Capítulos</button>" +
@@ -4877,9 +4751,6 @@ return html;
     $("#player-velocidade").addEventListener("click", menuVelocidade);
     $("#player-sono").addEventListener("click", menuSono);
     $("#player-marcar").addEventListener("click", dialogoMarcador);
-    $("#player-preparar").addEventListener("click", function () {
-      abrirPreparacao(livroTocando(), "capitulo");
-    });
     $("#player-voz").addEventListener("click", function () { menuVozesPlayer(); });
     $("#player-cap-ant").addEventListener("click", function () { trocarCapitulo(-1); });
     $("#player-cap-prox").addEventListener("click", function () { trocarCapitulo(1); });
@@ -5079,15 +4950,6 @@ return html;
     }
     var vozChip = $("#player-voz-nome");
     if (vozChip) vozChip.textContent = "Voz · " + nomeVozAtualPlayer();
-    var prepChip = $("#player-preparar-rotulo");
-    if (prepChip) prepChip.textContent = rotuloChipPreparar(st);
-    var prepBtn = $("#player-preparar");
-    if (prepBtn) {
-      var snapChip = snapPre(st);
-      prepBtn.classList.toggle("ativo", !!snapChip &&
-        String(snapChip.livroId) === String(st.bookId) &&
-        (prepAtiva(snapChip) || snapChip.status === "pronto"));
-    }
     var statusPlayer = $("#player-status");
     if (statusPlayer) {
       var textoStatus = statusVozPlayer(st);
@@ -5132,8 +4994,9 @@ return html;
      Expressivas entram na lista: narram no motor leve do aparelho. */
   function idVozEfetivaPlayer() {
     var l = livroTocando();
-    var id = String(settings.vozPadrao || (l && l.vozId) || "kokoro:dora");
-    return /^voicestudio-/.test(id) ? "kokoro:dora" : id;
+    var id = String(settings.vozPadrao || (l && l.vozId) || "navegador-padrao");
+    return /^(kokoro|piper|qwen|vox|online):/.test(id) ||
+      /^voicestudio-/.test(id) ? "navegador-padrao" : id;
   }
   function nomeVozAtualPlayer() {
     var st = estadoPlayer();
@@ -5145,24 +5008,12 @@ return html;
     return nomeVozPorId(idVozEfetivaPlayer());
   }
   function nomeVozPorId(id) {
-    if (id === "navegador-padrao") return "Reserva do aparelho";
-    if (id === "online:francisca") return "Francisca Rápida";
-    if (id === "online:antonio") return "Antônio Rápido";
-    var catalogo = CatalogoVozes && CatalogoVozes.CATALOGO.filter(function (v) {
-      return v.id === id;
-    })[0];
-    if (catalogo) return catalogo.nome;
-    var piper = PiperVoices && PiperVoices.list().filter(function (v) {
-      return v.id === id;
-    })[0];
-    if (piper) return piper.nome.replace(/\s*\(neural\)\s*$/i, "");
+    if (!id || id === "navegador-padrao") return "Melhor pt-BR do navegador";
     var navegador = (vozesCache || []).filter(function (v) {
       return String(vozId(v)) === id;
     })[0];
     if (navegador) return vozNome(navegador);
-    if (id === "voicestudio-criada") return "Voz criada";
-    if (id === "voicestudio-clonada") return "Minha voz";
-    return "Escolher";
+    return "Voz do navegador";
   }
   async function selecionarVozPlayer(id, nome, contexto) {
     pararAmostras();
@@ -5235,21 +5086,8 @@ return html;
         '<button type="button" class="btn-icone" data-fechar aria-label="Fechar lista de vozes">' +
         icone("close") + "</button></div>", "dialogo-vozes");
     }
-    carregarAmostrasNovas().catch(function () { return null; });
-    carregarAmostrasPiper().catch(function () { return null; });
-    var resultados = await Promise.all([
-      obterVozes().catch(function () { return []; }),
-      PiperVoices
-        ? PiperVoices.refresh().catch(function () { return PiperVoices.list(); })
-        : Promise.resolve([]),
-      KokoroVoices
-        ? KokoroVoices.refresh().catch(function () { return KokoroVoices.list(); })
-        : Promise.resolve([])
-    ]);
+    var vozesAparelho = await obterVozes().catch(function () { return []; });
     if (!contexto.ativo || pedido !== contexto.pedido || !dialogo.open) return;
-    var vozesAparelho = resultados[0] || [];
-    catalogoPiper = resultados[1] || [];
-    catalogoKokoro = resultados[2] || [];
     contexto.carregado = true;
     var atual = idVozEfetivaPlayer();
 
@@ -5304,134 +5142,16 @@ return html;
         acao: acao
       });
     }).join("") : '<p class="aviso">' + icone("warning") +
-      "Este navegador não ofereceu voz em português. As vozes baixáveis do catálogo continuam abaixo.</p>";
-
-    var htmlCatalogo = CatalogoVozes ? CatalogoVozes.CATALOGO
-      .map(function (voz) {
-      var piper = catalogoPiper.filter(function (v) { return v.id === voz.id; })[0];
-      var favorita = settings.vozesFavoritas.indexOf(voz.id) >= 0;
-      var genero = voz.genero === "feminina" ? "Feminina"
-        : voz.genero === "masculina" ? "Masculina" : "Mista";
-      var selos = [[genero],
-        [voz.tipo === "leve" ? "Leve offline" : "Expressiva",
-          voz.tipo === "leve" ? "selo-leve" : "selo-expressiva"]];
-      if (favorita) selos.push(["Favorita"]);
-      var detalhe = voz.perfil, amostra = "", acao = "", disponivel = false;
-      if (voz.motor === "piper" && piper) {
-        disponivel = !!piper.baixada;
-        selos.push([piper.baixada ? "Baixada" : "Para baixar"]);
-        detalhe += piper.baixada
-          ? " Baixada neste aparelho; narra sem internet e o texto não sai daqui."
-          : " Baixe uma vez (" + piper.primeiraVezMB + " MB, prefira o Wi-Fi) para ela narrar neste aparelho.";
-        amostra = piper.baixada
-          ? botaoAmostra('data-neural-previa="' + esc(voz.id) +
-              '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") +
-              '" data-aquecer-voz="' + esc(voz.id) + '"', voz.nome)
-          : botaoAmostra('data-neural-previa="' + esc(voz.id) +
-              '" data-amostra-src="' + esc(piper.amostra || voz.amostraChave || "") + '"', voz.nome);
-        acao = piper.baixada
-          ? botaoSelecionar(voz.id, voz.nome, true)
-          : '<button type="button" class="btn btn-primario btn-baixar-compacto" data-player-baixar-voz="' +
-            esc(voz.id) + '" aria-label="Baixar e usar a voz ' + esc(voz.nome) + ' (' +
-            piper.primeiraVezMB + ' MB)">' + icone("download") + " " +
-            piper.primeiraVezMB + " MB</button>";
-      } else if (voz.motor === "piper") {
-        detalhe += " O motor desta voz não carregou neste navegador agora.";
-        amostra = botaoAmostra('data-neural-previa="' + esc(voz.id) +
-          '" data-amostra-src="' + esc(voz.amostraChave || "") + '"', voz.nome);
-      } else if (voz.motor === "kokoro") {
-        var kokoro = kokoroInfo(voz.id);
-        if (voz.id === "kokoro:dora") selos.push(["Padrão", "selo-uso"]);
-        if (kokoro && kokoro.baixada) {
-          disponivel = true;
-          selos.push(["Baixada"]);
-          detalhe += " Baixada neste aparelho; narra sem internet.";
-          amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) +
-            '" data-aquecer-voz="' + esc(voz.id) + '"', voz.nome);
-          acao = botaoSelecionar(voz.id, voz.nome, true);
-        } else if (kokoro && kokoro.disponivel) {
-          selos.push(["Para baixar"]);
-          detalhe += " Um download só (" + kokoro.primeiraVezMB + " MB, prefira o Wi-Fi) " +
-            "libera ela, as vozes leves e as expressivas.";
-          amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) + '"', voz.nome);
-          acao = '<button type="button" class="btn btn-primario btn-baixar-compacto" data-player-baixar-kokoro="' +
-            esc(voz.id) + '" aria-label="Baixar e usar a voz ' + esc(voz.nome) + ' (' +
-            kokoro.primeiraVezMB + ' MB)">' + icone("download") + " " +
-            kokoro.primeiraVezMB + " MB</button>";
-        } else {
-          detalhe += " Este navegador não guarda o motor do catálogo; " +
-            "use o Chrome/Edge atualizados.";
-          amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) + '"', voz.nome);
-        }
-      } else {
-        selos.push(["Só prévia"]);
-        detalhe += " Ainda não narra neste aparelho. Para narrar agora, " +
-          "use a Dora ou outra voz leve.";
-        amostra = botaoAmostra('data-amostra-nova="' + esc(voz.amostra) + '"', voz.nome);
-        acao = '<button type="button" class="btn btn-texto" data-favoritar-voz-player="' +
-          esc(voz.id) + '" aria-pressed="' + favorita + '">' + icone("star", favorita ? "fill" : "") +
-          (favorita ? " Favorita" : " Favoritar") + "</button>";
-      }
-      (voz.extras || []).forEach(function (extra) {
-        amostra += '<button type="button" class="btn btn-contorno btn-extra" data-amostra-nova="' +
-          esc(extra.chave) + '" aria-label="Ouvir ' + esc(extra.rotulo) + " de " +
-          esc(voz.nome) + '">' + icone("play_arrow") + " " + esc(extra.rotulo) + "</button>";
-      });
-      return linhaPlayer({
-        id: voz.id, nome: voz.nome, disponivel: disponivel, selos: selos,
-        detalhe: detalhe, amostra: amostra, acao: acao,
-        pendente: (voz.motor === "piper" || voz.motor === "kokoro") && !disponivel,
-        statusId: voz.motor === "piper" || voz.motor === "kokoro" ? voz.id : "",
-        icone: voz.tipo === "expressiva" ? "graphic_eq" : "record_voice_over"
-      });
-    }).join("") : '<p class="aviso">' + icone("warning") + "O catálogo de vozes não carregou agora.</p>";
-
-    var onlineRapidas = vozesAparelho.filter(function (v) {
-      return v.tipo === "online-rapida";
-    });
-    var htmlOnline = onlineRapidas.map(function (v) {
-      var id = vozId(v), disponivel = v.disponivel !== false;
-      return linhaPlayer({
-        id: id, nome: vozNome(v), disponivel: disponivel,
-        selos: [["Online rápida"], [v.genero || "Português (Brasil)"]],
-        detalhe: disponivel
-          ? "Processada no servidor e guardada em cache neste aparelho: " +
-            "capítulo pré-gerado toca sem internet. Se falhar, continua com a voz local."
-          : "Ligue o processamento rápido online para usar: o texto narrado " +
-            "é enviado ao servidor e o áudio fica em cache neste aparelho.",
-        amostra: disponivel
-          ? botaoAmostra('data-amostra-online="' + esc(id) + '"', vozNome(v)) : "",
-        acao: disponivel
-          ? botaoSelecionar(id, vozNome(v), true)
-          : '<button type="button" class="btn btn-primario" data-permitir-rapido="' +
-            esc(id) + '" data-nome-voz="' + esc(vozNome(v)) + '">' +
-            icone("shield") + " Ligar e usar</button>",
-        icone: "speed"
-      });
-    }).join("");
-
-    var htmlFuturas = futuras.map(function (v) {
-      return linhaPlayer({
-        id: vozId(v), nome: vozNome(v), disponivel: false,
-        selos: [["Em breve"]], detalhe: v.motivo || "Recurso futuro.",
-        acao: botaoSelecionar(vozId(v), vozNome(v), false),
-        icone: vozId(v) === "voicestudio-clonada" ? "mic" : "record_voice_over"
-      });
-    }).join("");
+      "Este navegador não ofereceu voz em português. Instale uma voz pt-BR no aparelho ou tente o Chrome/Edge.</p>";
 
     abrirDialogo(
       '<div class="vozes-player-cabeca"><div><h2 id="dialogo-titulo">Voz da narração</h2>' +
-      '<p>Só vozes que narram neste aparelho. Ouça a amostra e use a que quiser; ' +
+      '<p>Só vozes do navegador, em português. Ouça a amostra e use a que quiser; ' +
       'a escolha vale para este livro e fica como sua voz padrão.</p></div>' +
       '<button type="button" class="btn-icone" data-fechar aria-label="Fechar lista de vozes">' +
       icone("close") + "</button></div>" +
-      '<section class="vozes-player-secao" aria-label="Processamento rápido online">' +
-      '<h3>Processamento rápido online</h3>' + htmlOnline + "</section>" +
-      '<section class="vozes-player-secao" aria-label="Catálogo de vozes do Audiolivros">' +
-      '<h3>Catálogo Audiolivros</h3>' + htmlCatalogo + "</section>" +
-      (catalogoDisponivel() ? ""
-        : '<section class="vozes-player-secao" aria-label="Vozes do aparelho">' +
-          '<h3>Neste aparelho (reserva)</h3>' + htmlNavegador + "</section>"),
+      '<section class="vozes-player-secao" aria-label="Vozes do navegador">' +
+      "<h3>Neste navegador</h3>" + htmlNavegador + "</section>",
       "dialogo-vozes");
     dialogo.scrollTop = rolagem;
     if (focoId) {
@@ -5444,48 +5164,6 @@ return html;
       b.addEventListener("click", async function () {
         await selecionarVozPlayer(b.dataset.playerSelecionarVoz, b.dataset.nomeVoz, contexto);
         menuVozesPlayer(contexto, b.dataset.playerSelecionarVoz);
-      });
-    });
-    $$("[data-permitir-rapido]", dialogo).forEach(function (b) {
-      b.addEventListener("click", async function () {
-        definirSetting("processamentoRapidoOnline", true);
-        vozesCache = null;
-        await selecionarVozPlayer(b.dataset.permitirRapido, b.dataset.nomeVoz, contexto);
-        toast("Processamento rápido online ligado e voz ativa. O áudio fica em cache aqui.");
-        menuVozesPlayer(contexto, b.dataset.permitirRapido);
-      });
-    });
-    $$("[data-amostra-online]", dialogo).forEach(function (b) {
-      b.addEventListener("click", async function () {
-        if (amostraPreviaBtn === b && amostraPreviaAudio) {
-          pararAmostras();
-          b.innerHTML = icone("play_arrow") + " Ouvir amostra";
-          return;
-        }
-        if (estadoPlayer().tocando) {
-          contexto.previewPausou = true;
-          Player.pause();
-        }
-        pararAmostras();
-        var rotulo = b.innerHTML;
-        b.disabled = true;
-        b.innerHTML = icone("schedule") + " Processando…";
-        try {
-          var blob = await Voices.amostraOnline(b.dataset.amostraOnline);
-          var audio = new Audio(URL.createObjectURL(blob));
-          amostraPreviaAudio = audio; amostraPreviaBtn = b;
-          b.disabled = false;
-          b.innerHTML = icone("pause") + " Pausar amostra";
-          audio.onended = function () {
-            if (amostraPreviaBtn === b) { amostraPreviaAudio = null; amostraPreviaBtn = null; }
-            if (b.isConnected) b.innerHTML = rotulo;
-          };
-          await audio.play();
-        } catch (e) {
-          b.disabled = false;
-          if (b.isConnected) b.innerHTML = rotulo;
-          toast("A voz online não respondeu agora. A voz local continua disponível.");
-        }
       });
     });
     $$("[data-player-amostra-navegador]", dialogo).forEach(function (b) {
@@ -5501,93 +5179,6 @@ return html;
           if (estavaTocando || contexto.retomar) contexto.previewPausou = true;
           if (estavaTocando) toast("Narração pausada para você ouvir a amostra.");
         }
-      });
-    });
-    $$("[data-neural-amostra]", dialogo).forEach(function (b) {
-      b.addEventListener("click", function () {
-        if (estadoPlayer().tocando || contexto.retomar) contexto.previewPausou = true;
-        amostraNeural(dialogo, b);
-      });
-    });
-    $$("[data-neural-previa], [data-amostra-nova]", dialogo).forEach(function (b) {
-      b.addEventListener("click", function () {
-        if (estadoPlayer().tocando || contexto.retomar) contexto.previewPausou = true;
-        amostraPrevia(b);
-      });
-    });
-    $$("[data-player-baixar-voz]", dialogo).forEach(function (b) {
-      b.addEventListener("click", function () {
-        var piper = catalogoPiper.filter(function (v) {
-          return v.id === b.dataset.playerBaixarVoz;
-        })[0];
-        if (!piper) return;
-        definirSetting("vozPadrao", piper.id);
-        var livroSel = livroTocando();
-        if (livroSel) { livroSel.vozId = piper.id; DB.putBook(livroSel).catch(function () {}); }
-        pararAmostras();
-        contexto.transicao = true;
-        dialogoEscVoltar = function () { menuVozesPlayer(contexto); };
-        confirmarDownloadVoz(dialogo, piper, {
-          voltar: function () { menuVozesPlayer(contexto); },
-          antesDeBaixar: async function () {
-            dialogoEscVoltar = null;
-            contexto.downloadAtivo = piper.id;
-            contexto.transicao = false;
-            await menuVozesPlayer(contexto);
-            return dialogo;
-          },
-          aoBaixar: async function (v) {
-            contexto.downloadAtivo = "";
-            if (contexto.naoReabrir) contexto.retomar = false;
-            var nome = v.nome.replace(/\s*\(neural\)\s*$/i, "");
-            await selecionarVozPlayer(v.id, nome, contexto);
-            toast("Voz " + nome + " baixada e ativa.");
-            if (contexto.naoReabrir) { contexto.naoReabrir = false; return; }
-            menuVozesPlayer(contexto, v.id);
-          },
-          aoErro: function () {
-            contexto.downloadAtivo = "";
-            if (contexto.naoReabrir) { contexto.naoReabrir = false; return; }
-            menuVozesPlayer(contexto);
-          }
-        });
-      });
-    });
-    $$("[data-player-baixar-kokoro]", dialogo).forEach(function (b) {
-      b.addEventListener("click", function () {
-        var vozId = b.dataset.playerBaixarKokoro;
-        var voz = CatalogoVozes.CATALOGO.filter(function (v) {
-          return v.id === vozId;
-        })[0];
-        definirSetting("vozPadrao", vozId);
-        var livroSelK = livroTocando();
-        if (livroSelK) { livroSelK.vozId = vozId; DB.putBook(livroSelK).catch(function () {}); }
-        pararAmostras();
-        contexto.transicao = true;
-        dialogoEscVoltar = function () { menuVozesPlayer(contexto); };
-        confirmarDownloadKokoro(dialogo, vozId, {
-          voltar: function () { menuVozesPlayer(contexto); },
-          antesDeBaixar: async function () {
-            dialogoEscVoltar = null;
-            contexto.downloadAtivo = vozId;
-            contexto.transicao = false;
-            await menuVozesPlayer(contexto);
-            return dialogo;
-          },
-          aoBaixar: async function () {
-            contexto.downloadAtivo = "";
-            if (contexto.naoReabrir) contexto.retomar = false;
-            await selecionarVozPlayer(vozId, voz ? voz.nome : "Dora Clara", contexto);
-            toast("Vozes baixadas e " + (voz ? voz.nome : "Dora Clara") + " ativa.");
-            if (contexto.naoReabrir) { contexto.naoReabrir = false; return; }
-            menuVozesPlayer(contexto, vozId);
-          },
-          aoErro: function () {
-            contexto.downloadAtivo = "";
-            if (contexto.naoReabrir) { contexto.naoReabrir = false; return; }
-            menuVozesPlayer(contexto);
-          }
-        });
       });
     });
     $$("[data-favoritar-voz-player]", dialogo).forEach(function (b) {
@@ -5902,31 +5493,6 @@ return html;
       var f = e.target.files && e.target.files[0];
       e.target.value = "";
       if (f) importarBackup(f);
-    });
-    $("#input-pacote-colab").addEventListener("change", async function (e) {
-      var arquivo = e.target.files && e.target.files[0];
-      e.target.value = "";
-      if (!arquivo) return;
-      try {
-        var zip = new A.ZipReader(await arquivo.arrayBuffer());
-        var manifestoTxt = await zip.readText("manifesto.json", 32 * 1024 * 1024);
-        if (!manifestoTxt) throw new Error("O pacote não tem manifesto.json.");
-        var manifesto = JSON.parse(manifestoTxt);
-        var r = await Player.importarPacoteColab(manifesto, function (nome) {
-          return zip.read(nome, 16 * 1024 * 1024);
-        }, function (feitos, total) {
-          var st = $("#colab-status");
-          if (st) st.textContent = "Importando áudio… " + feitos + "/" + total;
-        });
-        toast(r.importados + " frases importadas para o cache" +
-          (r.recusados ? " (" + r.recusados + " recusada(s))" : "") +
-          ". Selecione a voz expressiva no player e ouça em qualquer velocidade, offline.");
-        var st2 = $("#colab-status");
-        if (st2) st2.textContent = "Pacote importado: " + r.importados +
-          " frases no cache deste aparelho.";
-      } catch (err) {
-        toast(erroAmigavel(err, "Não consegui importar esse pacote."));
-      }
     });
     $("#input-original").addEventListener("change", async function (e) {
       var f = e.target.files && e.target.files[0];
